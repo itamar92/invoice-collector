@@ -121,7 +121,8 @@ export async function sendPush(msg: PushMessage, fetchImpl: typeof fetch = fetch
           // for a long time, so a new document's notification arrived only once the app was opened.
           Authorization: vapidAuthorization(r.endpoint), TTL: '86400', Urgency: 'high',
           'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream',
-          ...(msg.tag ? { Topic: msg.tag.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) } : {}),
+          // No Topic header: Apple refuses ours with 400 BadWebPushTopic, and it would only collapse messages still
+          // queued at the push service. Replacing a shown notification is done by `tag` in the service worker.
         },
         body: new Uint8Array(encryptPayload(payload, r.p256dh, r.auth)),
       });
