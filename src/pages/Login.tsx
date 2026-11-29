@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api.js';
 import { Button, ErrorText, Field, inputCls } from '../components/ui.js';
 import { t, tDyn } from '../i18n/he.js';
 import { Brand } from '../Layout.js';
+import { HOME_EN } from '../legal/content.js';
 import { LegalLinks } from './Legal.js';
 
 /** "Sign in with Google": a full-page redirect through Google and back. */
@@ -57,11 +58,17 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
   };
 
   return (
-    <div className="flex min-h-dvh items-center justify-center p-4">
-      <form onSubmit={submit} className="panel w-full max-w-sm space-y-4 !rounded-3xl !p-6">
-        <h1><Brand /></h1>
+    <div className="mx-auto grid min-h-dvh max-w-4xl content-center gap-6 p-4 md:grid-cols-[1fr_24rem] md:items-start md:gap-10 md:p-8">
+      {/* Home page: what the app is and why it asks for Google access (Google's OAuth review reads this). */}
+      <header className="space-y-3 md:col-start-1 md:row-start-1 md:pt-6">
+        <h1><Brand className="[&_.display]:text-2xl" /></h1>
+        <p className="text-base leading-relaxed">{t('home.tagline')}</p>
+      </header>
+
+      <form onSubmit={submit} className="panel w-full space-y-4 !rounded-3xl !p-6 md:col-start-2 md:row-span-2 md:row-start-1">
+        <h2 className="text-lg font-semibold">{t('login.title')}</h2>
         <Field label={t('login.email')}>
-          <input type="text" dir="ltr" autoFocus autoComplete="username" inputMode="email" className={inputCls}
+          <input type="text" dir="ltr" autoComplete="username" inputMode="email" className={inputCls}
             value={email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
         <Field label={t('login.password')}>
@@ -71,8 +78,32 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
         <Button type="submit" className="w-full" loading={busy} disabled={!email.trim() || !password}>{t('login.submit')}</Button>
         {google && <><OrLine /><GoogleButton label={t('login.google')} /></>}
         <ErrorText>{error}</ErrorText>
-        <LegalLinks className="pt-2" />
+        <p className="text-center text-xs text-muted">{t('home.invite')}</p>
       </form>
+
+      <div className="space-y-5 text-sm leading-relaxed md:col-start-1 md:row-start-2">
+        <section className="space-y-2">
+          <h2 className="font-semibold">{t('home.what')}</h2>
+          <ul className="list-disc space-y-1.5 ps-5">
+            {(['home.f1', 'home.f2', 'home.f3', 'home.f4'] as const).map((k) => <li key={k}>{t(k)}</li>)}
+          </ul>
+        </section>
+        <section className="space-y-2">
+          <h2 className="font-semibold">{t('home.googleTitle')}</h2>
+          <p>{t('home.google')}</p>
+        </section>
+        <section lang="en" dir="ltr" className="space-y-2 border-t border-line pt-4 text-muted">
+          <h2 className="font-semibold text-ink">{HOME_EN.title}</h2>
+          <p>{HOME_EN.body}</p>
+          <p>{HOME_EN.google}</p>
+          <p className="flex gap-3">
+            <Link to="/privacy?lang=en" className="underline underline-offset-2 hover:text-accent">Privacy Policy</Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/terms?lang=en" className="underline underline-offset-2 hover:text-accent">Terms of Use</Link>
+          </p>
+        </section>
+        <LegalLinks className="!justify-start" />
+      </div>
     </div>
   );
 }

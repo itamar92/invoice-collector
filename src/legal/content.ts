@@ -500,3 +500,16 @@ export const LEGAL: Record<LegalDocId, Record<Lang, LegalDoc>> = {
   privacy: { he: PRIVACY_HE, en: PRIVACY_EN },
   terms: { he: TERMS_HE, en: TERMS_EN },
 };
+
+/** The sign-in page's English summary, for visitors (and Google's reviewers) who do not read Hebrew. */
+export const HOME_EN = {
+  title: 'Invoice Collector',
+  body:
+    'Invoice Collector finds invoices and receipts in your Gmail, reads the vendor, date, amount and VAT, files each '
+    + 'document in your Google Drive or Dropbox, and sends the expense to your Morning accounting account. Paper receipts '
+    + 'can be uploaded as a photo or sent to a Telegram bot.',
+  google:
+    'Gmail access is used only to find invoices and receipts, label the messages it has handled and, if you allow it, send an '
+    + 'invoice to your accounting inbox address. Google Drive access is used only to save your documents. Your data is never '
+    + 'sold or used for advertising. Sign-up is by invitation.',
+};
