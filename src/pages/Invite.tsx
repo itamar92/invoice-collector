@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { Button, ErrorText, Field, inputCls, Loading, Notice } from '../components/ui.js';
 import { t, tDyn } from '../i18n/he.js';
 import { Brand } from '../Layout.js';
+import { LegalLinks } from './Legal.js';
 import { GoogleButton, OrLine } from './Login.js';
 
 /** /invite/:token — sign up with an invite link: email + password, or Google. */
@@ -64,6 +65,7 @@ export default function Invite({ onLoggedIn }: { onLoggedIn: () => void }) {
           </form>
         )}
         <ErrorText>{error}</ErrorText>
+        <LegalLinks className="pt-2" />
       </div>
     </div>
   );

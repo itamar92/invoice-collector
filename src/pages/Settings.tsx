@@ -7,6 +7,7 @@ import { ButtonLink, Card, Notice, PageTitle, useApp } from '../components/ui.js
 import { t } from '../i18n/he.js';
 import { connectedName } from '../Layout.js';
 import type { MessageKey } from '../i18n/he.js';
+import { LegalLinks } from './Legal.js';
 
 const ALL_SECTIONS: { id: string; key: MessageKey; body: () => ReactNode; adminOnly?: boolean }[] = [
   { id: 'connections', key: 'settings.connections', body: () => <ConnectionsSection /> },
@@ -82,6 +83,7 @@ export default function Settings() {
       </nav>
 
       {SECTIONS.map((s) => <Card key={s.id} id={s.id} className="scroll-mt-32 md:scroll-mt-16" title={t(s.key)}>{s.body()}</Card>)}
+      <LegalLinks className="py-2" />
     </div>
   );
 }

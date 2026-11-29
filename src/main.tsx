@@ -15,6 +15,7 @@ import MorningDrafts from './pages/MorningDrafts.js';
 import Invoices from './pages/Invoices.js';
 import ItemDetail from './pages/ItemDetail.js';
 import Invite from './pages/Invite.js';
+import Legal from './pages/Legal.js';
 import Login from './pages/Login.js';
 import Missed from './pages/Missed.js';
 import Settings from './pages/Settings.js';
@@ -113,6 +114,13 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter><App /></BrowserRouter>
+    <BrowserRouter>
+      <Routes>
+        {/* Public, signed in or not (Google's OAuth review links to both): no session check, no app shell. */}
+        <Route path="/privacy" element={<Legal doc="privacy" />} />
+        <Route path="/terms" element={<Legal doc="terms" />} />
+        <Route path="*" element={<App />} />
+      </Routes>
+    </BrowserRouter>
   </StrictMode>,
 );

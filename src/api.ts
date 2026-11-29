@@ -188,6 +188,7 @@ export const api = {
   logout: () => send<void>('POST', '/api/logout'),
   me: () => get<Me>('/api/me'),
   authOptions: () => get<{ google: boolean }>('/api/auth/options'),
+  legal: () => get<{ operator: string | null; contact: string | null }>('/api/legal'),
   invite: (token: string) => get<{ email: string | null; google: boolean }>(`/api/invites/${enc(token)}`),
   acceptInvite: (token: string, body: { email: string; name?: string; password: string }) =>
     send<Me>('POST', `/api/invites/${enc(token)}/accept`, body),
