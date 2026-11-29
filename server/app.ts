@@ -28,6 +28,11 @@ export function createApp(api?: ApiContext, relay?: express.Router): express.Exp
   // Container health probe: before auth and the SPA fallback; deliberately exposes nothing but liveness.
   app.get('/healthz', (_req, res) => { res.json({ ok: true }); });
   app.get('/api/health', (_req, res) => { res.json({ ok: true }); });
+  // Public (no login): who runs this instance, shown on /privacy and /terms. Unset values show a generic wording.
+  app.get('/api/legal', (_req, res) => {
+    const v = (s: string | undefined) => s?.trim() || null;
+    res.json({ operator: v(process.env.LEGAL_OPERATOR), contact: v(process.env.LEGAL_CONTACT_EMAIL) });
+  });
   // Other instances talk to the hub with their own bearer credential, never the login cookie.
   if (relay) app.use('/relay/v1', relay);
   app.use(authRouter());

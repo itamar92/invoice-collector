@@ -92,6 +92,10 @@ To stop automatic deploys, disable the workflow (Actions, Deploy, ...) or remove
 2. Configure the OAuth consent screen. **Testing mode with yourself as a test user is fine** for a personal
    instance. Note that in testing mode Google expires refresh tokens after 7 days; to avoid reconnecting weekly,
    publish the consent screen (for a single-user app you can stay "unverified" and accept the warning).
+   To publish (and for Google's verification), the consent screen's branding needs a privacy policy and terms of
+   service link: use `PUBLIC_URL/privacy?lang=en` and `PUBLIC_URL/terms?lang=en`. Both pages are public (no login)
+   and come in Hebrew and English; set `LEGAL_OPERATOR` and `LEGAL_CONTACT_EMAIL` in `.env` so they name who runs
+   the instance and where to send privacy and deletion requests.
 3. Create credentials: **OAuth client ID**, type **Web application**.
    Authorized redirect URI (exact):
 

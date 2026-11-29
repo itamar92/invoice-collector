@@ -5,6 +5,7 @@ import { api, ApiError } from '../api.js';
 import { Button, ErrorText, Field, inputCls } from '../components/ui.js';
 import { t, tDyn } from '../i18n/he.js';
 import { Brand } from '../Layout.js';
+import { LegalLinks } from './Legal.js';
 
 /** "Sign in with Google": a full-page redirect through Google and back. */
 export function GoogleButton({ label, invite }: { label: string; invite?: string }) {
@@ -70,6 +71,7 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
         <Button type="submit" className="w-full" loading={busy} disabled={!email.trim() || !password}>{t('login.submit')}</Button>
         {google && <><OrLine /><GoogleButton label={t('login.google')} /></>}
         <ErrorText>{error}</ErrorText>
+        <LegalLinks className="pt-2" />
       </form>
     </div>
   );
