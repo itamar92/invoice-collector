@@ -5,7 +5,7 @@ import { createEmail, createItem, setItemFields, setItemText, setItemVendor, tra
 import { isOwnDocument, notInvoiceKind, suggestOwnTaxIds } from '../server/core/notInvoice.js';
 import { senderKey, suggestFilter } from '../server/core/labelSuggest.js';
 import { knownVendorSenders, saveRecipe, setVendorStatus, upsertVendor } from '../server/core/recipeStore.js';
-import { INVOICE_QUERY, invoiceQuery } from '../server/sources/gmail.js';
+import { INVOICE_QUERY, invoiceQuery, isInvoiceSubject } from '../server/sources/gmail.js';
 import type { ExtractedFields } from '../server/core/types.js';
 
 beforeEach(() => { openDb(':memory:'); });
@@ -20,6 +20,24 @@ test('notInvoiceKind: quotes and insurance papers without a tax-document word', 
   assert.equal(notInvoiceKind('חשבון תקופתי\nסה"כ 100'), null);
   // only the title area counts: a quote mentioned deep in a long document is no title
   assert.equal(notInvoiceKind(`${'x'.repeat(2000)}\nהצעת מחיר`), null);
+});
+
+test('notInvoiceKind: חשבונית עסקה / proforma and annual reports', () => {
+  assert.equal(notInvoiceKind('חשבונית עסקה 102\nסה"כ 500\nחשבונית מס תישלח לאחר התשלום'), 'proforma');
+  assert.equal(notInvoiceKind('חשבונית עסקה 102\nמסמך זה אינו מהווה חשבונית מס\nקבלה'), 'proforma');
+  assert.equal(notInvoiceKind('Proforma Invoice 7\nTotal 50'), 'proforma');
+  // a tax invoice that refers to the proforma it replaces stays
+  assert.equal(notInvoiceKind('חשבונית מס קבלה 300\nבגין חשבונית עסקה 102'), null);
+  assert.equal(notInvoiceKind('דוח שנתי 2025\nקרן השתלמות'), 'annual_report');
+});
+
+test('isInvoiceSubject: tax-document words in the subject, never חשבונית עסקה, quotes, policies or annual reports', () => {
+  for (const s of ['קבלה 55', 'חשבונית מס 1', 'חשבונית מס/קבלה 9', 'חשבונית מס קבלה', 'החשבונית החודשית שלך מוכנה',
+    'חשבונית חודשית - נובמבר', 'חשבונית ארנונה', 'חשבון חוזה 1234', 'הקבלה שלך', 'Your receipt from Apple',
+    'Invoice #123', 'Tax Invoice 5']) assert.equal(isInvoiceSubject(s), true, s);
+  for (const s of ['חשבונית עסקה 55', 'חשבוניות עסקה שמשוייכות אליך', 'הצעת מחיר', 'פוליסת ביטוח', 'הצעת ביטוח',
+    'דוח שנתי 2025', 'דו"ח שנתי', 'דיווח שנתי לעמית', 'Proforma invoice', 'Pro-forma invoice 3', 'Quote and invoice',
+    'עדכון חשבון', 'חשבונית', 'invoices', null, '']) assert.equal(isInvoiceSubject(s), false, String(s));
 });
 
 test('isOwnDocument compares digits only', () => {
@@ -44,8 +62,10 @@ test('unlabelled query: tax-document words, known vendor senders, quotes and ins
   setVendorStatus('spam', 'ignored');
   assert.deepEqual(knownVendorSenders(), ['thankyou@partner.net.il', 'bug.co.il']);
   const q = invoiceQuery(knownVendorSenders());
-  assert.match(q, /^\("חשבונית מס" OR "קבלה" OR "tax invoice" OR invoice OR receipt OR from:\(thankyou@partner\.net\.il OR bug\.co\.il\)\) /);
+  assert.match(q, /^\("חשבונית מס" OR "חשבונית מס קבלה" OR קבלה OR .*receipt OR "monthly invoice" OR from:\(thankyou@partner\.net\.il OR bug\.co\.il\)\) /);
   assert.ok(q.includes('-subject:"הצעת מחיר"'));
+  assert.ok(q.includes('-subject:"חשבונית עסקה"'));
+  assert.ok(q.includes('"חשבון חוזה"'));
 });
 
 let n = 0;

@@ -3,25 +3,41 @@ import type { Settings } from '../settings.js';
 import type { ExtractedFields } from './types.js';
 
 /**
- * Documents that arrive with invoices but are not expenses: price quotes, insurance papers, and copies of the
+ * Documents that arrive with invoices but are not expenses: חשבונית עסקה (proforma), price quotes, insurance papers,
+ * annual reports, and copies of the
  * owner's own invoices (issued to customers and mailed back as a backup). They are ignored, never filed or sent.
  */
-export type NotInvoiceKind = 'quote' | 'insurance' | 'own_document' | 'zero_total';
+export type NotInvoiceKind = 'proforma' | 'quote' | 'insurance' | 'annual_report' | 'own_document' | 'zero_total';
 
 /** Only the top of the document is its title; a footer may well mention a quote or a policy number. */
 const HEAD_CHARS = 1500;
 /** A word that names a tax document anywhere in the text keeps it, whatever else the title says. */
 const TAX_DOC = /חשבונית[\s-]*מס|(?<![\p{L}])קבלה(?![\p{L}])|tax\s+invoice|(?<![\p{L}])(?:invoice|receipt)(?![\p{L}])/iu;
 const QUOTE = /הצעת[\s-]*מחיר|(?<![\p{L}])(?:quote|quotation|proposal)(?![\p{L}])/iu;
+/** חשבונית עסקה / proforma: a payment request, the tax invoice comes later. */
+const PROFORMA = /חשבוני(?:ת|ות)[\s-]*עסקה|חשבון[\s-]*עסקה|(?<![\p{L}])pro[\s-]?forma(?![\p{L}])/iu;
+/** "זו אינה חשבונית מס", "חשבונית מס תישלח לאחר התשלום": a promise, not the document itself. */
+const TAX_DOC_NEGATED =
+  /(?:אינה|איננה|אינו|לא|ללא)\s+(?:מהווה\s+)?חשבונית[\s-]*מס(?:[\s/-]*קבלה)?|חשבונית[\s-]*מס(?:[\s/-]*קבלה)?\s+(?:תישלח|תשלח|תופק|תונפק|תצא|תימסר)|not\s+a\s+(?:tax\s+)?invoice/giu;
+const ANNUAL = /(?:דו"?ח|דיווח)\s+שנתי|annual\s+(?:report|statement)/iu;
 const INSURANCE =
   /פוליס[הת]|רשימת\s+(?:ה)?ביטוח|דף\s+פרטי\s+(?:ה)?ביטוח|מסמכי\s+(?:ה)?ביטוח|הצעת\s+ביטוח|insurance\s+policy|policy\s+schedule/iu;
 
-/** From the PDF text alone: a quote or insurance paper that names no tax document. */
-export function notInvoiceKind(text: string): 'quote' | 'insurance' | null {
-  if (TAX_DOC.test(text)) return null;
+/**
+ * From the PDF text alone. A חשבונית עסקה titled so (it comes before any tax-document word that is not a promise
+ * of one) is ignored; otherwise a quote, insurance paper or annual report that names no tax document.
+ */
+export function notInvoiceKind(text: string): 'proforma' | 'quote' | 'insurance' | 'annual_report' | null {
   const head = text.slice(0, HEAD_CHARS);
+  const pro = head.search(PROFORMA);
+  if (pro >= 0) {
+    const tax = text.replace(TAX_DOC_NEGATED, (m) => ' '.repeat(m.length)).search(TAX_DOC);
+    if (tax < 0 || pro < tax) return 'proforma';
+  }
+  if (TAX_DOC.test(text)) return null;
   if (QUOTE.test(head)) return 'quote';
   if (INSURANCE.test(head)) return 'insurance';
+  if (ANNUAL.test(head)) return 'annual_report';
   return null;
 }
 
