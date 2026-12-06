@@ -32,8 +32,10 @@ export async function scanMissed(gmail: GmailSource, after: string): Promise<num
   pruneMissed();
   const seen = db.prepare('SELECT 1 FROM missed WHERE message_id = ?').pluck();
   let added = 0;
+  // The -label: terms above miss some label names (spaces, dashes…); mail found by label id never counts as missed.
+  const labelled = new Set(await gmail.listCandidateMessages({ after: after.replaceAll('-', '/'), labelled: true }));
   for (const id of await gmail.searchMessages(q)) {
-    if (getEmail(id) || seen.get(id)) continue;
+    if (labelled.has(id) || getEmail(id) || seen.get(id)) continue;
     const h = await gmail.fetchHeaders(id);
     if (!isMissedCandidate(h.subject, h.sender, known)) continue;
     db.prepare(`INSERT OR IGNORE INTO missed (message_id, sender, subject, received_at, found_at, status)
