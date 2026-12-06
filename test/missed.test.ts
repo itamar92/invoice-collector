@@ -6,6 +6,7 @@ import {
   attachmentOf, bodyCsp, bodyPage, hideMissed, listMissed, missedMessage, previewOf, queueMissed, scanMissed,
 } from '../server/core/missed.js';
 import { getDb } from '../server/db.js';
+import { saveRecipe } from '../server/core/recipeStore.js';
 import type { Deps } from '../server/core/types.js';
 import { IL_DEFAULTS } from '../server/defaults/il.js';
 import { updateSettings } from '../server/settings.js';
@@ -78,12 +79,28 @@ test('scanMissed keeps only subjects that name a tax document; older loose rows 
   const subjects: Record<string, string> = {
     a: 'חשבונית עסקה מס\' 55', b: 'חשבונית מס קבלה 12', c: 'הצעת מחיר לשיפוץ', d: 'Your receipt from Acme',
     e: 'פוליסת ביטוח 2026', f: 'דוח שנתי 2025', g: 'החשבונית החודשית שלך', h: 'Proforma invoice #9', i: 'עדכון חשבון',
+    j: 'החשבון שלך לחודש נובמבר',
   };
   const g = fake(Object.keys(subjects), (id) => subjects[id]);
   getDb().prepare(`INSERT INTO missed (message_id, sender, subject, received_at, found_at, status)
                    VALUES ('old', 's', 'חשבוניות עסקה שמשוייכות אליך', '2026-01-01', '2026-01-01', 'open')`).run();
-  assert.equal(await scanMissed(g, '2026-01-01'), 3);
-  assert.deepEqual(listMissed().map((m) => m.messageId).sort(), ['b', 'd', 'g']);
+  assert.equal(await scanMissed(g, '2026-01-01'), 4);
+  assert.deepEqual(listMissed().map((m) => m.messageId).sort(), ['b', 'd', 'g', 'j']);
+  // the scan only ever looks at mail without the user's labels: labelled mail is collected whatever it says
+  assert.match(g.queries[0], / -label:"invoices" /);
+});
+
+test('scanMissed: mail from a known vendor is listed whatever its subject, unless excluded', async () => {
+  updateSettings({ gmailLabels: ['invoices'] });
+  saveRecipe({
+    schemaVersion: 1, vendorKey: 'bezeq', displayName: 'B', match: { senders: ['*@bezeq.co.il'] },
+    fields: { total: { kind: 'regex', pattern: 'Total: ([\\d.]+)', parse: 'amount' } },
+  }, 'starter');
+  const subjects: Record<string, string> = { a: 'עדכון מבזק', b: 'חשבונית עסקה 9' };
+  const g = { ...fake(['a', 'b']), fetchHeaders: async (id: string) =>
+    ({ id, sender: 'noreply@bezeq.co.il', subject: subjects[id], receivedAt: '2026-02-01T00:00:00.000Z' }) };
+  assert.equal(await scanMissed(g, '2026-01-01'), 1);
+  assert.deepEqual(listMissed().map((m) => m.messageId), ['a']);
 });
 
 test('preview: attachments listed, body page sandboxed, text fallback escaped', async () => {

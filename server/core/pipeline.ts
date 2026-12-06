@@ -203,7 +203,7 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
     throw e;
   }
   setItemText(item.id, doc.text);
-  // A חשבונית עסקה, price quote, insurance paper or annual report is no expense: dropped before any recipe or AI call is spent on it.
+  // A price quote or insurance paper is no expense: dropped before any recipe or AI call is spent on it.
   const notInvoice = notInvoiceKind(doc.text);
   if (notInvoice) return moveTo(item.id, 'ignored', undefined, `not_invoice:${notInvoice}`);
   if (doc.isScan && !ai) return moveTo(item.id, 'needs_attention', 'unreadable_pdf', 'scanned pdf, no ai');

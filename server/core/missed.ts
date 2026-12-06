@@ -1,6 +1,7 @@
 import { getDb } from '../db.js';
 import { getSettings } from '../settings.js';
-import { DONE_LABEL, SUBJECT_INVOICE_QUERY, ingestMessage, isInvoiceSubject } from '../sources/gmail.js';
+import { DONE_LABEL, ingestMessage, isMissedCandidate, missedQuery } from '../sources/gmail.js';
+import { knownVendorSenders } from './recipeStore.js';
 import type { GmailMessage, GmailSource } from '../sources/gmail.js';
 import { recordIngestFailure } from './ingestFailures.js';
 import { getEmail, listItems } from './items.js';
@@ -16,24 +17,25 @@ export interface MissedRow {
 const clean = (s: string) => s.replace(/["\\]/g, '');
 
 /**
- * Missed-by-label scan (spec §4.5a): messages whose subject names a tax document (קבלה, חשבונית מס, monthly
- * invoice, receipt… never חשבונית עסקה, a quote, a policy or an annual report) but that have none of the user's
- * labels. Needs one. Nothing is processed; unseen ids are recorded as `open`. `after` is YYYY-MM-DD. Returns how
+ * Missed-by-label scan (spec §4.5a): messages without any of the user's labels (labelled mail is always collected,
+ * whatever it says) whose subject names a tax document (קבלה, חשבונית מס, monthly invoice, "החשבון שלך לחודש…",
+ * receipt…) or that come from a known vendor; never חשבונית עסקה, a quote, a policy or an annual report. Needs one. Nothing is processed; unseen ids are recorded as `open`. `after` is YYYY-MM-DD. Returns how
  * many were added.
  */
 export async function scanMissed(gmail: GmailSource, after: string): Promise<number> {
   const labels = getSettings().gmailLabels;
   if (labels.length === 0) return 0;
   const without = labels.map((l) => `-label:"${clean(l)}"`).join(' ');
-  const q = `${SUBJECT_INVOICE_QUERY} ${without} -label:"${DONE_LABEL}" after:${after.replaceAll('-', '/')}`;
+  const known = knownVendorSenders();
+  const q = `${missedQuery(known)} ${without} -label:"${DONE_LABEL}" after:${after.replaceAll('-', '/')}`;
   const db = getDb();
   pruneMissed();
-  const known = db.prepare('SELECT 1 FROM missed WHERE message_id = ?').pluck();
+  const seen = db.prepare('SELECT 1 FROM missed WHERE message_id = ?').pluck();
   let added = 0;
   for (const id of await gmail.searchMessages(q)) {
-    if (getEmail(id) || known.get(id)) continue;
+    if (getEmail(id) || seen.get(id)) continue;
     const h = await gmail.fetchHeaders(id);
-    if (!isInvoiceSubject(h.subject)) continue;
+    if (!isMissedCandidate(h.subject, h.sender, known)) continue;
     db.prepare(`INSERT OR IGNORE INTO missed (message_id, sender, subject, received_at, found_at, status)
                 VALUES (?, ?, ?, ?, ?, 'open')`)
       .run(id, h.sender, h.subject, h.receivedAt, new Date().toISOString());
@@ -45,11 +47,13 @@ export async function scanMissed(gmail: GmailSource, after: string): Promise<num
 /** Open rows an earlier, looser scan let in (חשבונית עסקה, a body-only match…) leave the list. */
 export function pruneMissed(): number {
   const db = getDb();
-  const rows = db.prepare(`SELECT message_id, subject FROM missed WHERE status = 'open'`).all() as
-    { message_id: string; subject: string | null }[];
+  const rows = db.prepare(`SELECT message_id, subject, sender FROM missed WHERE status = 'open'`).all() as
+    { message_id: string; subject: string | null; sender: string | null }[];
+  if (rows.length === 0) return 0;
+  const known = knownVendorSenders();
   const del = db.prepare('DELETE FROM missed WHERE message_id = ?');
   let n = 0;
-  for (const r of rows) if (!isInvoiceSubject(r.subject)) { del.run(r.message_id); n++; }
+  for (const r of rows) if (!isMissedCandidate(r.subject, r.sender, known)) { del.run(r.message_id); n++; }
   return n;
 }
 
