@@ -13,24 +13,78 @@ import { metaReceiptDocument, parseMetaReceipt } from './meta.js';
 import { kvish6Document, kvish6InvoiceId } from './kvish6.js';
 
 /**
- * Without a label: only mail that names a tax document (חשבונית מס, חשבונית מס קבלה, קבלה, or the English
- * invoice/receipt of foreign vendors). Any PDF attachment, or the bare word חשבונית (חשבונית עסקה, proforma),
- * is not enough. Subjects that announce a price quote or insurance papers are left out.
+ * Without a label: only mail that names a tax document (חשבונית מס, חשבונית מס קבלה, קבלה, a monthly or
+ * municipal-tax invoice, חשבון חוזה, or the English invoice/receipt of foreign vendors). Any PDF attachment, or the
+ * bare word חשבונית, is not enough. חשבונית עסקה / proforma is no tax document, and subjects that announce a price
+ * quote, insurance papers or an annual report are left out.
  */
 export const NOT_INVOICE_SUBJECTS = [
+  'חשבונית עסקה', 'חשבוניות עסקה', 'חשבון עסקה', 'proforma', 'pro forma', 'pro-forma',
   'הצעת מחיר', 'quote', 'quotation', 'proposal',
-  'פוליסה', 'פוליסת', 'מסמכי ביטוח', 'הצעת ביטוח', 'חידוש ביטוח', 'דוח שנתי', 'דיווח שנתי', 'policy',
+  'פוליסה', 'פוליסת', 'מסמכי ביטוח', 'הצעת ביטוח', 'חידוש ביטוח', 'policy',
+  'דוח שנתי', 'דיווח שנתי', 'annual report', 'annual statement',
 ];
-const subjectTerm = (s: string) => (s.includes(' ') ? `"${s}"` : s);
+/** The words that name a tax document (Gmail search terms; phrases are quoted). */
+export const INVOICE_TERMS = [
+  'חשבונית מס', 'חשבונית מס קבלה', 'קבלה', 'חשבונית חודשית', 'החשבונית החודשית', 'חשבונית חודשי',
+  'חשבונית ארנונה', 'חשבון חוזה',
+  // a phone, internet or utility bill: "החשבון שלך לחודש נובמבר"
+  'החשבון שלך', 'חשבון לחודש', 'החשבון לחודש', 'חשבון חודשי', 'החשבון החודשי', 'חשבון תקופתי', 'החשבון התקופתי',
+  'tax invoice', 'invoice', 'receipt', 'monthly invoice', 'your bill', 'monthly bill',
+];
+const subjectTerm = (s: string) => (/[\s"-]/.test(s) ? `"${s.replace(/"/g, '')}"` : s);
 export const NOT_INVOICE_QUERY = NOT_INVOICE_SUBJECTS.map((s) => `-subject:${subjectTerm(s)}`).join(' ');
-const INVOICE_WORDS = '"חשבונית מס" OR "קבלה" OR "tax invoice" OR invoice OR receipt';
+const INVOICE_WORDS = INVOICE_TERMS.map(subjectTerm).join(' OR ');
 export const INVOICE_QUERY = invoiceQuery([]);
+
+function senderTerms(senders: string[]): string[] {
+  return senders.map((x) => x.replace(/["\\()\s]/g, '')).filter((x) => x !== '');
+}
 
 /** The unlabelled search; `senders` (known vendors' addresses or domains) are fetched whatever they say. */
 export function invoiceQuery(senders: string[]): string {
-  const from = senders.map((x) => x.replace(/["\\()\s]/g, '')).filter((x) => x !== '');
+  const from = senderTerms(senders);
   const any = from.length > 0 ? `${INVOICE_WORDS} OR from:(${from.join(' OR ')})` : INVOICE_WORDS;
   return `(${any}) ${NOT_INVOICE_QUERY} -in:sent -in:chats`;
+}
+
+/**
+ * The missed-by-label search, stricter than the unlabelled one: the subject itself names a tax document (a match
+ * in the body is not enough), or the mail comes from a known vendor.
+ */
+export function missedQuery(senders: string[]): string {
+  const from = senderTerms(senders);
+  const any = from.length > 0 ? `subject:(${INVOICE_WORDS}) OR from:(${from.join(' OR ')})` : `subject:(${INVOICE_WORDS})`;
+  return `(${any}) ${NOT_INVOICE_QUERY} -in:sent -in:chats`;
+}
+export const SUBJECT_INVOICE_QUERY = missedQuery([]);
+
+/** The sender is one of `known` (a whole address, or a domain and its subdomains). */
+export function isKnownSender(sender: string | null | undefined, known: string[]): boolean {
+  const s = bareAddress(sender ?? '');
+  const domain = s.split('@')[1] ?? '';
+  return s !== '' && known.some((k) => (k.includes('@') ? s === k : domain === k || domain.endsWith(`.${k}`)));
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[״"׳']/g, '').replace(/[\s_-]+/g, ' ');
+/** Hebrew words take one-letter prefixes (ה, ו, ב, ל, מ, ש, כ): הקבלה, והחשבונית. */
+const wordIn = (hay: string, w: string) =>
+  new RegExp(`(?<![\\p{L}])${/[א-ת]/.test(w) ? '[הובלמשכ]{0,2}' : ''}${norm(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'u').test(hay);
+/**
+ * The subject names a tax document and nothing that is not one (חשבונית עסקה, quote, policy, annual report).
+ * Gmail's own matching is looser (it also matches the body); this is the final word for the missed list.
+ */
+export function isInvoiceSubject(subject: string | null | undefined): boolean {
+  return !isNotInvoiceSubject(subject) && INVOICE_TERMS.some((w) => wordIn(norm(subject ?? ''), w));
+}
+/** חשבונית עסקה, a quote, a policy, an annual report… */
+export function isNotInvoiceSubject(subject: string | null | undefined): boolean {
+  const s = norm(subject ?? '');
+  return NOT_INVOICE_SUBJECTS.some((w) => wordIn(s, w));
+}
+/** Belongs on the missed list: a tax-document subject, or any subject from a known vendor, but never an excluded one. */
+export function isMissedCandidate(subject: string | null | undefined, sender: string | null | undefined, known: string[]): boolean {
+  return isInvoiceSubject(subject) || (!isNotInvoiceSubject(subject) && isKnownSender(sender, known));
 }
 export const DONE_LABEL = 'invoice-collector/done';
 

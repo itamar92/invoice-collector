@@ -5,7 +5,7 @@ import { createEmail, createItem, setItemFields, setItemText, setItemVendor, tra
 import { isOwnDocument, notInvoiceKind, suggestOwnTaxIds } from '../server/core/notInvoice.js';
 import { senderKey, suggestFilter } from '../server/core/labelSuggest.js';
 import { knownVendorSenders, saveRecipe, setVendorStatus, upsertVendor } from '../server/core/recipeStore.js';
-import { INVOICE_QUERY, invoiceQuery } from '../server/sources/gmail.js';
+import { INVOICE_QUERY, invoiceQuery, isInvoiceSubject, isMissedCandidate } from '../server/sources/gmail.js';
 import type { ExtractedFields } from '../server/core/types.js';
 
 beforeEach(() => { openDb(':memory:'); });
@@ -20,6 +20,27 @@ test('notInvoiceKind: quotes and insurance papers without a tax-document word', 
   assert.equal(notInvoiceKind('חשבון תקופתי\nסה"כ 100'), null);
   // only the title area counts: a quote mentioned deep in a long document is no title
   assert.equal(notInvoiceKind(`${'x'.repeat(2000)}\nהצעת מחיר`), null);
+});
+
+test('isInvoiceSubject: tax-document words in the subject, never חשבונית עסקה, quotes, policies or annual reports', () => {
+  for (const s of ['קבלה 55', 'חשבונית מס 1', 'חשבונית מס/קבלה 9', 'חשבונית מס קבלה', 'החשבונית החודשית שלך מוכנה',
+    'חשבונית חודשית - נובמבר', 'חשבונית ארנונה', 'חשבון חוזה 1234', 'הקבלה שלך', 'Your receipt from Apple',
+    'Invoice #123', 'Tax Invoice 5', 'החשבון שלך לחודש נובמבר', 'החשבון החודשי שלך מוכן', 'חשבון לחודש 11/2026',
+    'Your bill is ready', 'Your monthly bill']) assert.equal(isInvoiceSubject(s), true, s);
+  for (const s of ['חשבונית עסקה 55', 'חשבוניות עסקה שמשוייכות אליך', 'הצעת מחיר', 'פוליסת ביטוח', 'הצעת ביטוח',
+    'דוח שנתי 2025', 'דו"ח שנתי', 'דיווח שנתי לעמית', 'Proforma invoice', 'Pro-forma invoice 3', 'Quote and invoice',
+    'עדכון חשבון', 'חשבונית', 'invoices', null, '']) assert.equal(isInvoiceSubject(s), false, String(s));
+});
+
+test('isMissedCandidate: any subject from a known vendor, but never an excluded one', () => {
+  const known = ['bezeq.co.il', 'billing@partner.net.il'];
+  assert.equal(isMissedCandidate('עדכון לגבי החשבון', 'noreply@mail.bezeq.co.il', known), true);
+  assert.equal(isMissedCandidate('Bezeq <noreply@bezeq.co.il>', 'Bezeq <noreply@bezeq.co.il>', known), true);
+  assert.equal(isMissedCandidate('מסמך חדש', 'billing@partner.net.il', known), true);
+  assert.equal(isMissedCandidate('מסמך חדש', 'promo@partner.net.il', known), false);
+  assert.equal(isMissedCandidate('חשבונית עסקה 4', 'noreply@bezeq.co.il', known), false);
+  assert.equal(isMissedCandidate('מבצע', 'x@notbezeq.co.il', known), false);
+  assert.equal(isMissedCandidate('קבלה 3', 'x@unknown.test', known), true);
 });
 
 test('isOwnDocument compares digits only', () => {
@@ -44,8 +65,10 @@ test('unlabelled query: tax-document words, known vendor senders, quotes and ins
   setVendorStatus('spam', 'ignored');
   assert.deepEqual(knownVendorSenders(), ['thankyou@partner.net.il', 'bug.co.il']);
   const q = invoiceQuery(knownVendorSenders());
-  assert.match(q, /^\("חשבונית מס" OR "קבלה" OR "tax invoice" OR invoice OR receipt OR from:\(thankyou@partner\.net\.il OR bug\.co\.il\)\) /);
+  assert.match(q, /^\("חשבונית מס" OR "חשבונית מס קבלה" OR קבלה OR .*"monthly bill" OR from:\(thankyou@partner\.net\.il OR bug\.co\.il\)\) /);
   assert.ok(q.includes('-subject:"הצעת מחיר"'));
+  assert.ok(q.includes('-subject:"חשבונית עסקה"'));
+  assert.ok(q.includes('"חשבון חוזה"'));
 });
 
 let n = 0;

@@ -12,7 +12,9 @@ import { listIngestFailures } from './core/ingestFailures.js';
 import {
   getEmail, getItem, getItemPdf, isUploadId, listItems, ITEM_SORTS, setItemFields, setItemFieldsStrict, DuplicateFieldsError, noteItem, setItemVendor, transition, isTerminal, updateItem,
 } from './core/items.js';
-import { listMissed, hideAllMissed, hideMissed, queueMissed } from './core/missed.js';
+import {
+  attachmentOf, bodyCsp, bodyPage, hideAllMissed, hideMissed, listMissed, missedMessage, previewOf, queueMissed,
+} from './core/missed.js';
 import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications } from './core/notifications.js';
 import { countPushSubscriptions, deletePushSubscription, isAllowedEndpoint, savePushSubscription, sendPush, vapidPublicKey } from './push.js';
 import { withdrawShared } from './core/sharedRecipes.js';
@@ -756,6 +758,37 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const { deps, gmail } = live();
     await queueMissed(gmail, id, deps);
     res.json({ ok: true });
+  }));
+  // Read the email before deciding. The body and attachments came from a stranger: sandboxed, never sniffed.
+  const missedMsg = async (req: Request) => {
+    const id = param(req, 'id');
+    if (!listMissed().some((m) => m.messageId === id)) throw notFound('missed');
+    const { gmail } = live();
+    try { return await missedMessage(gmail, id); } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(502, 'gmail_unavailable');
+    }
+  };
+  r.get('/missed/:id/preview', wrap(async (req, res) => { res.json(previewOf(await missedMsg(req))); }));
+  r.get('/missed/:id/body', wrap(async (req, res) => {
+    const msg = await missedMsg(req);
+    res.set({
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'private, no-store',
+      'Content-Security-Policy': bodyCsp(req.query.images === '1'),
+    });
+    res.type('text/html; charset=utf-8').send(bodyPage(msg));
+  }));
+  r.get('/missed/:id/attachments/:n', wrap(async (req, res) => {
+    const a = attachmentOf(await missedMsg(req), Number(param(req, 'n')));
+    if (!a) throw notFound('attachment');
+    const pdf = a.kind === 'pdf';
+    const type = pdf ? 'application/pdf' : /\.png$/i.test(a.name) ? 'image/png' : 'image/jpeg';
+    res.set({
+      'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+      'Content-Security-Policy': "sandbox; frame-ancestors 'self'",
+      'Content-Disposition': `inline; filename="${pdf ? 'document.pdf' : 'image'}"`,
+    });
+    res.type(type).send(a.data);
   }));
   r.post('/missed/:id/hide', wrap((req, res) => {
     const id = param(req, 'id');

@@ -101,6 +101,10 @@ export interface MissedRow {
   messageId: string; sender: string | null; subject: string | null; receivedAt: string | null;
   foundAt: string; status: 'open' | 'queued' | 'hidden';
 }
+export interface MissedPreview {
+  messageId: string; sender: string; subject: string; receivedAt: string; hasHtml: boolean;
+  attachments: { index: number; name: string; kind: 'pdf' | 'image'; size: number }[];
+}
 export interface IngestFailure { messageId: string; mode: string; error: string; attempts: number; firstAt: string; lastAt: string }
 
 export type MorningModes = { api_fields: boolean; api_file: boolean };
@@ -286,6 +290,9 @@ export const api = {
   missed: () => get<MissedRow[]>('/api/missed'),
   queueMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/queue`),
   hideAllMissed: () => send<{ hidden: number }>('POST', '/api/missed/hide-all'),
+  missedPreview: (id: string) => get<MissedPreview>(`/api/missed/${enc(id)}/preview`),
+  missedBodyUrl: (id: string, images = false) => `/api/missed/${enc(id)}/body${images ? '?images=1' : ''}`,
+  missedAttachmentUrl: (id: string, n: number) => `/api/missed/${enc(id)}/attachments/${n}`,
   hideMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/hide`),
 
   settings: () => get<SettingsResponse>('/api/settings'),

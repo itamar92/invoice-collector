@@ -825,7 +825,7 @@ test('valid manual edit of a backfill item waits for approval; invalid edit of a
 });
 
 test('missed: list, queue (ingests, marks queued), hide', async () => {
-  const ins = getDb().prepare(`INSERT INTO missed (message_id, sender, subject, received_at, found_at, status) VALUES (?, 's@x.com', 's', '2026-06-01T00:00:00Z', '2026-06-02T00:00:00Z', 'open')`);
+  const ins = getDb().prepare(`INSERT INTO missed (message_id, sender, subject, received_at, found_at, status) VALUES (?, 's@x.com', 'קבלה 1', '2026-06-01T00:00:00Z', '2026-06-02T00:00:00Z', 'open')`);
   ins.run('mq'); ins.run('mh');
   const g = {
     fetchMessage: async (id: string) => ({ id, threadId: 't', sender: 's@x.com', subject: 's', receivedAt: '2026-06-01T00:00:00Z', pdfs: [{ name: 'a.pdf', data: Buffer.from('%PDF-1 missed') }], html: '', text: '' }),
@@ -833,6 +833,18 @@ test('missed: list, queue (ingests, marks queued), hide', async () => {
   } as unknown as GmailSource;
   const c = await boot({ getDeps: () => ({ deps: deps(), gmail: g }) });
   assert.equal(((await (await c.call('GET', '/api/missed')).json()) as any[]).length, 2);
+  // read it first: attachments listed, the body and the PDF served sandboxed
+  const p = (await (await c.call('GET', '/api/missed/mq/preview')).json()) as any;
+  assert.deepEqual(p.attachments.map((a: any) => [a.index, a.kind, a.name]), [[0, 'pdf', 'a.pdf']]);
+  const body = await c.call('GET', '/api/missed/mq/body');
+  assert.equal(body.status, 200);
+  assert.match(body.headers.get('content-type') ?? '', /^text\/html/);
+  assert.match(body.headers.get('content-security-policy') ?? '', /^sandbox /);
+  const pdf = await c.call('GET', '/api/missed/mq/attachments/0');
+  assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+  assert.match(pdf.headers.get('content-security-policy') ?? '', /^sandbox;/);
+  assert.equal((await c.call('GET', '/api/missed/mq/attachments/5')).status, 404);
+  assert.equal((await c.call('GET', '/api/missed/nope/preview')).status, 404);
   assert.equal((await post(c, '/api/missed/mq/queue')).status, 200);
   assert.equal(getDb().prepare("SELECT status FROM missed WHERE message_id = 'mq'").pluck().get(), 'queued');
   assert.equal((await post(c, '/api/missed/mh/hide')).status, 200);
