@@ -105,8 +105,8 @@ export const MAX_IMAGES_PER_MESSAGE = 5;
 /** What the ingest functions need from Gmail; tests inject a fake. */
 export interface GmailSource {
   listCandidateMessages(opts: { after: string; labelled: boolean }): Promise<string[]>;
-  /** Every message id matching a Gmail search query (paged). */
-  searchMessages(q: string): Promise<string[]>;
+  /** Every message id matching a Gmail search query (paged), optionally only mail carrying all of `labelIds`. */
+  searchMessages(q: string, labelIds?: string[]): Promise<string[]>;
   fetchMessage(id: string): Promise<GmailMessage>;
   /** Sender, subject and date only (format=metadata): no body, no attachments. */
   fetchHeaders(id: string): Promise<{ id: string; sender: string; subject: string; receivedAt: string }>;
@@ -168,21 +168,33 @@ export class GmailClient implements GmailSource {
   }
 
   async listCandidateMessages(opts: { after: string; labelled: boolean }): Promise<string[]> {
-    let q: string;
-    if (opts.labelled) {
-      q = `${labelQuery(getSettings().gmailLabels)} after:${opts.after}`;
-    } else {
-      q = `${invoiceQuery(knownVendorSenders())} after:${opts.after}`;
+    const rest = `after:${opts.after} -label:"${DONE_LABEL}"`;
+    if (!opts.labelled) return this.searchMessages(`${invoiceQuery(knownVendorSenders())} ${rest}`);
+    // One search per label, by label id: Gmail's `label:"…"` text operator does not match every name (spaces,
+    // dashes, slashes, Hebrew…), so an OR of names silently dropped all but the simple ones. A name Gmail no
+    // longer lists falls back to the text operator.
+    const names = getSettings().gmailLabels;
+    if (names.length === 0) throw new Error('no Gmail label is set');
+    const list = await this.api(`${API}/labels`);
+    const all = (list?.labels ?? []) as { id: string; name: string }[];
+    const ids = new Set<string>();
+    const byText: string[] = [];
+    for (const name of names) {
+      const found = all.find((l) => l.name === name)
+        ?? all.find((l) => l.name.toLowerCase() === name.toLowerCase());
+      if (!found) { byText.push(name); continue; }
+      for (const id of await this.searchMessages(rest, [found.id])) ids.add(id);
     }
-    q += ` -label:"${DONE_LABEL}"`;
-    return this.searchMessages(q);
+    if (byText.length > 0) for (const id of await this.searchMessages(`${labelQuery(byText)} ${rest}`)) ids.add(id);
+    return [...ids];
   }
 
-  async searchMessages(q: string): Promise<string[]> {
+  async searchMessages(q: string, labelIds: string[] = []): Promise<string[]> {
     const ids: string[] = [];
     let pageToken: string | undefined;
     do {
       const params = new URLSearchParams({ q, maxResults: '500' });
+      for (const l of labelIds) params.append('labelIds', l);
       if (pageToken) params.set('pageToken', pageToken);
       const r = await this.api(`${API}/messages?${params}`);
       for (const m of r?.messages ?? []) ids.push(m.id);

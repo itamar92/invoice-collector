@@ -57,7 +57,8 @@ test('overlapping ticks run one pass', async () => {
   const w = startWorker(() => ({ deps: deps(), gmail: g }), { intervalMs: 1e6, now: () => NOW });
   await Promise.all([w.tick(), w.tick()]);
   w.stop();
-  assert.equal(calls.list.length, 1);
+  // one pass: the candidate search, plus the labelled list the daily missed scan excludes, if it ran
+  assert.equal(calls.list.length, getSettings().lastMissedScanAt ? 2 : 1);
   assert.equal(getSettings().lastTickAt, NOW.toISOString());
 });
 
