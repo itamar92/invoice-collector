@@ -36,7 +36,7 @@ export interface RenderOptions {
   resolve?: DownloadOptions['resolve'];
   /** Which resolved addresses are refused; for tests. Default: internal ones, as downloadPdf. */
   isBlocked?: (address: string) => boolean;
-  /** For the whole render, launch included. */
+  /** For loading and saving the page, after the browser has started (which has LAUNCH_TIMEOUT_MS of its own). */
   timeoutMs?: number;
   maxBytes?: number;
   /** Only a PDF the page loads or downloads counts; never print the page itself. */
@@ -44,6 +44,8 @@ export interface RenderOptions {
 }
 export interface Rendered { pdf: Buffer; kind: 'pdf' | 'page' }
 export type RenderFn = (url: string, opts?: RenderOptions) => Promise<Rendered>;
+
+const LAUNCH_TIMEOUT_MS = 90_000;
 
 // One browser at a time: it is the heaviest thing this server runs.
 let queue: Promise<unknown> = Promise.resolve();
@@ -132,16 +134,18 @@ export const renderPage: RenderFn = async (url, opts = {}) => {
   return serial(async () => {
     const { chromium } = await import('playwright-core');
     const proxy = await startGuardProxy(guard);
-    const deadline = Date.now() + timeoutMs;
+    // The page's time budget starts once the browser is up: a cold start on a small VM can itself take a while.
+    let deadline = 0;
     const left = () => Math.max(1_000, deadline - Date.now());
     // In a container Chromium's own sandbox cannot start (no user namespaces); the container is the boundary.
     const noSandbox = process.env.CHROMIUM_NO_SANDBOX === '1' || process.getuid?.() === 0;
     const browser = await chromium.launch({
-      executablePath: exe, headless: true, timeout: left(),
+      executablePath: exe, headless: true, timeout: LAUNCH_TIMEOUT_MS,
       // Playwright also adds <-loopback>, so even localhost goes through the proxy (and is refused there).
       proxy: { server: proxy.url },
       args: [...(noSandbox ? ['--no-sandbox'] : []), '--disable-dev-shm-usage'],
     }).catch(async (e) => { await proxy.close(); throw new LinkError('link_failed', `browser did not start: ${(e as Error).message.split('\n')[0]}`); });
+    deadline = Date.now() + timeoutMs;
     try {
       const context = await browser.newContext({
         serviceWorkers: 'block', acceptDownloads: true, locale: 'he-IL',
