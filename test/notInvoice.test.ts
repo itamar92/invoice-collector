@@ -32,6 +32,14 @@ test('isInvoiceSubject: tax-document words in the subject, never חשבונית 
     'עדכון חשבון', 'חשבונית', 'invoices', null, '']) assert.equal(isInvoiceSubject(s), false, String(s));
 });
 
+test('isMissedCandidate: copies of the owner\'s own invoices from Morning never count, even from a known sender', () => {
+  const subject = 'חשבונית מס / קבלה 60241 - איתמר מירון';
+  assert.equal(isMissedCandidate(subject, 'notify@morning.co', []), false);
+  assert.equal(isMissedCandidate(subject, 'Morning <notify@morning.co>', ['morning.co']), false);
+  assert.equal(isMissedCandidate(subject, 'no-reply@greeninvoice.co.il', []), false);
+  assert.equal(isMissedCandidate(subject, 'billing@supplier.example', []), true);
+});
+
 test('isMissedCandidate: any subject from a known vendor, but never an excluded one', () => {
   const known = ['bezeq.co.il', 'billing@partner.net.il'];
   assert.equal(isMissedCandidate('עדכון לגבי החשבון', 'noreply@mail.bezeq.co.il', known), true);

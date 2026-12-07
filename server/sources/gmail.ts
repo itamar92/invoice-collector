@@ -26,6 +26,11 @@ export const NOT_INVOICE_SUBJECTS = [
   'פוליסה', 'פוליסת', 'מסמכי ביטוח', 'הצעת ביטוח', 'חידוש ביטוח', 'policy',
   'דוח שנתי', 'דיווח שנתי', 'annual report', 'annual statement',
 ];
+/**
+ * Senders whose mail is never a supplier's invoice: the accounting service the owner issues their own documents
+ * from (Morning, formerly Green Invoice) mails a copy of every חשבונית מס / קבלה they issue. Whole domains.
+ */
+export const OWN_DOCUMENT_SENDERS = ['morning.co', 'greeninvoice.co.il'];
 /** The words that name a tax document (Gmail search terms; phrases are quoted). */
 export const INVOICE_TERMS = [
   'חשבונית מס', 'חשבונית מס קבלה', 'קבלה', 'חשבונית חודשית', 'החשבונית החודשית', 'חשבונית חודשי',
@@ -57,7 +62,7 @@ export function invoiceQuery(senders: string[]): string {
 export function missedQuery(senders: string[]): string {
   const from = senderTerms(senders);
   const any = from.length > 0 ? `subject:(${INVOICE_WORDS}) OR from:(${from.join(' OR ')})` : `subject:(${INVOICE_WORDS})`;
-  return `(${any}) ${NOT_INVOICE_QUERY} -in:sent -in:chats`;
+  return `(${any}) ${NOT_INVOICE_QUERY} -from:(${OWN_DOCUMENT_SENDERS.join(' OR ')}) -in:sent -in:chats`;
 }
 export const SUBJECT_INVOICE_QUERY = missedQuery([]);
 
@@ -84,8 +89,9 @@ export function isNotInvoiceSubject(subject: string | null | undefined): boolean
   const s = norm(subject ?? '');
   return NOT_INVOICE_SUBJECTS.some((w) => wordIn(s, w));
 }
-/** Belongs on the missed list: a tax-document subject, or any subject from a known vendor, but never an excluded one. */
+/** Belongs on the missed list: a tax-document subject, or any subject from a known vendor, but never an excluded one or the owner's own invoicing service. */
 export function isMissedCandidate(subject: string | null | undefined, sender: string | null | undefined, known: string[]): boolean {
+  if (isKnownSender(sender, OWN_DOCUMENT_SENDERS)) return false; // a copy of a document the owner issued
   return isInvoiceSubject(subject) || (!isNotInvoiceSubject(subject) && isKnownSender(sender, known));
 }
 export const DONE_LABEL = 'invoice-collector/done';
