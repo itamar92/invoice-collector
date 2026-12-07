@@ -17,7 +17,7 @@ import ItemDetail from './pages/ItemDetail.js';
 import Invite from './pages/Invite.js';
 import Login from './pages/Login.js';
 import Missed from './pages/Missed.js';
-import Settings from './pages/Settings.js';
+import Settings, { SettingsGroup } from './pages/Settings.js';
 import Setup from './pages/Setup.js';
 import Vendors from './pages/Vendors.js';
 
@@ -97,6 +97,7 @@ function App() {
           <Route path="vendors" element={page(<Vendors />)} />
           <Route path="missed" element={page(<Missed />)} />
           <Route path="settings" element={page(<Settings />)} />
+          <Route path="settings/:group" element={page(<SettingsGroup />)} />
           <Route path="login" element={<Navigate to="/" replace />} />
           <Route path="invite/:token" element={<Navigate to="/" replace />} />
           <Route path="*" element={page(<Navigate to="/attention" replace />)} />

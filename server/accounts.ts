@@ -60,6 +60,11 @@ export const ACCOUNT_MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Settings the owner makes for the whole server (every user's account uses them), e.g. the shared Telegram bot.
+    version: 3,
+    sql: `CREATE TABLE instance_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  },
 ];
 
 let adb: Db | null = null;
@@ -73,6 +78,20 @@ export function openAccounts(file: string): Db {
 export function accountsDb(): Db {
   if (!adb) throw new Error('Accounts database not opened: call openAccounts() first');
   return adb;
+}
+
+/** Server-wide settings, made by the owner and used by every user. */
+export type InstanceSettingKey = 'telegramRelayUrl';
+
+/** Null: the owner never set it (or no accounts database is open, as in single-database scripts and tests). */
+export function getInstanceSetting(key: InstanceSettingKey): string | null {
+  if (!adb) return null;
+  return (adb.prepare('SELECT value FROM instance_settings WHERE key = ?').pluck().get(key) as string | undefined) ?? null;
+}
+
+export function setInstanceSetting(key: InstanceSettingKey, value: string): void {
+  accountsDb().prepare('INSERT INTO instance_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
 }
 
 export const sha256hex = (s: string) => crypto.createHash('sha256').update(s).digest('hex');

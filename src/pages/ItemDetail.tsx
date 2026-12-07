@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck } from '../api.js';
+import type { ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck, Space } from '../api.js';
 import { RecipeCheckView } from '../components/RecipeCheck.js';
 import {
   AiThinking, Button, Card, ErrorText, Field, fmtDateTime, hintCls, Icon, inputCls, itemTitle, Loading, Notice, reasonLabel, rowCls,
@@ -73,7 +73,25 @@ export default function ItemDetail() {
     : vatOk !== !!item.fields?.vatConfirmed ? { ...fieldPatch, vatConfirmed: vatOk } : fieldPatch;
   const dirty = patch !== null && Object.keys(patch).length > 0;
   const vatQuestion = vatOk || item.reason === 'vat_mismatch' || problems.includes('vat_mismatch');
-  const categories = settings!.settings.categories.map((c) => c.name);
+  // Private categories are offered only while the private side is on, and not for a business document.
+  const split = settings!.settings.privateSpace;
+  const categories = settings!.settings.categories.filter((c) => !c.private || (split && item.space === 'private')).map((c) => c.name);
+  const canMove = split && item.state !== 'dismissed' && item.state !== 'ignored';
+  const moveTo = (space: Space) => {
+    const ask = [t(`space.confirm.${space}`)];
+    if (item.storagePath) ask.push(t('space.confirm.filed'));
+    if (space === 'private' && item.accountingRef) ask.push(t('space.confirm.sent'));
+    if (space === 'business' && item.state === 'done' && !item.accountingRef && item.emailMode !== 'backfill') ask.push(t('space.confirm.resend'));
+    if (!window.confirm(ask.join('\n\n'))) return;
+    void act.run(async () => {
+      const r = await api.setSpace(item.id, space);
+      const parts = [t(`space.moved.${space}`)];
+      if (r.moved) parts.push(t('space.fileMoved'));
+      if (r.oldCopy === 'left') parts.push(t('space.oldCopyLeft'));
+      if (r.sentBefore) parts.push(t('space.sentBefore'));
+      await refresh(parts.join(' '));
+    }, 'space');
+  };
 
   const refresh = async (note: string | null) => { await load.reload(); await refreshSummary(); setMsg(note); };
   /** Done with this document: back to the list (and the spot in it) the user came from, with the outcome. */
@@ -189,6 +207,20 @@ export default function ItemDetail() {
           <span>{t('item.receiptSetAside')}</span>
           <Link className="font-semibold text-accent underline" to={`/items/${invoiceOf}`}>{t('item.openInvoice')}</Link>
           <Button variant="ghost" className="ms-auto" loading={act.is('keep-receipt')} disabled={act.busy} onClick={keepReceipt}>{t('item.keepReceipt')}</Button>
+        </div>
+      )}
+
+      {split && (
+        <div className="panel flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+          <span className="font-semibold">{t('space.title')}: {t(`space.${item.space}`)}</span>
+          <span className="text-xs text-muted">({t(item.spaceOverride ? 'space.own' : 'space.fromVendor')})</span>
+          <span className="basis-full text-[13px] text-muted sm:basis-auto sm:flex-1">{t(`space.itemHint.${item.space}`)}</span>
+          {canMove && (
+            <Button variant="secondary" className="ms-auto" loading={act.is('space')} disabled={act.busy}
+              onClick={() => moveTo(item.space === 'private' ? 'business' : 'private')}>
+              {t(item.space === 'private' ? 'space.moveTo.business' : 'space.moveTo.private')}
+            </Button>
+          )}
         </div>
       )}
 

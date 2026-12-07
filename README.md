@@ -15,6 +15,8 @@ overridable in Settings.
 - Recipes validated by a schema, regex run through RE2 only; AI fallback (Anthropic, OpenAI, Gemini or SSH agent).
 - Filing to Dropbox or Google Drive (one at a time, chosen in Settings) with configurable folder and filename templates; never overwrites existing files.
 - Morning expense hand-off with duplicate and personal-vendor safeguards.
+- Optional private side (off by default): private documents (a personal vendor's, or ones moved by hand) are filed under
+  their own base folder with their own categories, listed apart from business ones, and never sent to accounting.
 - Secrets encrypted at rest (AES-256-GCM); never returned by any HTTP response.
 - One container, SQLite in a volume, `GET /healthz` for health checks.
 

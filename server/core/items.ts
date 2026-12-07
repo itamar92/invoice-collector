@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getDb } from '../db.js';
 import { sha256 } from './dedupe.js';
 import { TERMINAL_STATES } from './types.js';
-import type { ExtractedFields, ItemState, Provenance, Reason } from './types.js';
+import type { DocKind, ExtractedFields, ItemState, Provenance, Reason, Space } from './types.js';
 
 export interface EmailRow {
   messageId: string; threadId: string | null; sender: string | null; subject: string | null;
@@ -15,6 +15,11 @@ export interface Item {
   provenance: Provenance | null; vendorKey: string | null; recipeFailed: boolean;
   storagePath: string | null; accountingRef: string | null; accountingMode: string | null;
   attempts: number; nextAttemptAt: string | null; createdAt: string; updatedAt: string;
+  /** Business or private: the owner's choice for this document, else what its vendor says (see SPACE_SQL). */
+  space: Space;
+  /** The owner's own choice for this document; null = it follows the vendor. */
+  spaceOverride: Space | null;
+  kind: DocKind;
 }
 
 export interface ItemPatch {
@@ -33,12 +38,16 @@ export interface ItemFilter {
   excludeState?: ItemState[];
   /** Year of the document's date (issue date, else arrival), as the summary page counts it. */
   year?: number;
+  space?: Space;
   /** Default: newest arrival first. */
   sort?: ItemSort; dir?: 'asc' | 'desc';
 }
 
 /** A document's date: its issue date when extracted, else when it arrived (same rule as the summary). */
 const DOC_DATE = `COALESCE(json_extract(fields_json, '$.issueDate'), created_at)`;
+/** A document's space: its own when the owner chose one, else private for a personal vendor, else business. */
+export const SPACE_SQL = `COALESCE(items.space, CASE WHEN (SELECT v.status FROM vendors v WHERE v.key = items.vendor_key) = 'personal'
+  THEN 'private' ELSE 'business' END)`;
 const SORT_SQL: Record<ItemSort, string> = {
   vendor: `COALESCE(NULLIF(json_extract(fields_json, '$.vendorName'), ''), attachment_name) COLLATE NOCASE`,
   category: `NULLIF(TRIM(json_extract(fields_json, '$.category')), '')`,
@@ -169,13 +178,15 @@ function rowToItem(r: Record<string, unknown>): Item {
     accountingRef: r.accounting_ref as string | null, accountingMode: r.accounting_mode as string | null,
     attempts: r.attempts as number, nextAttemptAt: r.next_attempt_at as string | null,
     createdAt: r.created_at as string, updatedAt: r.updated_at as string,
+    space: r.effective_space as Space, spaceOverride: (r.space as Space | null) ?? null,
+    kind: ((r.kind as DocKind | null) ?? 'expense'),
   };
 }
 
 // Everything except the PDF blob, which is large; use getItemPdf for it.
 const COLS = `id, message_id, attachment_name, (pdf IS NOT NULL) AS pdf, sha256, text, state, reason, fields_json,
   provenance, vendor_key, recipe_failed, storage_path, accounting_ref, accounting_mode, attempts,
-  next_attempt_at, created_at, updated_at`;
+  next_attempt_at, created_at, updated_at, space, kind, ${SPACE_SQL} AS effective_space`;
 
 export function getItem(id: string): Item | undefined {
   const r = getDb().prepare(`SELECT ${COLS} FROM items WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
@@ -201,6 +212,7 @@ export function listItems(filter: ItemFilter = {}): Item[] {
   }
   if (filter.messageId) { where.push('message_id = ?'); args.push(filter.messageId); }
   if (filter.vendorKey) { where.push('vendor_key = ?'); args.push(filter.vendorKey); }
+  if (filter.space) { where.push(`${SPACE_SQL} = ?`); args.push(filter.space); }
   if (filter.q) {
     const like = `%${filter.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     where.push(`(attachment_name LIKE ? ESCAPE '\\' OR vendor_key LIKE ? ESCAPE '\\' OR fields_json LIKE ? ESCAPE '\\')`);
@@ -267,6 +279,15 @@ export function setItemFieldsStrict(id: string, fields: ExtractedFields, provena
 
 export function setItemVendor(id: string, vendorKey: string): void {
   updateOrDismissDuplicate(id, 'UPDATE items SET vendor_key = ?, updated_at = ? WHERE id = ?', [vendorKey]);
+}
+
+/** The owner's choice of business / private for one document; null hands it back to the vendor's setting. */
+export function setItemSpace(id: string, space: Space | null): void {
+  getDb().prepare('UPDATE items SET space = ?, updated_at = ? WHERE id = ?').run(space, now(), id);
+}
+
+export function setItemKind(id: string, kind: DocKind): void {
+  getDb().prepare('UPDATE items SET kind = ?, updated_at = ? WHERE id = ?').run(kind, now(), id);
 }
 
 export function setItemText(id: string, text: string): void {

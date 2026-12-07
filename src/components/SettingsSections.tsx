@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { buildFilename, buildFolder } from '../../server/core/naming.js';
 import { api, GMAIL_SEND_SCOPE, startOAuth, STORAGE_SECRET, storageConnected } from '../api.js';
 import { replaceWithMorningCategories } from '../morningCategories.js';
@@ -510,6 +511,9 @@ export function CategoriesSection() {
   const { s, save } = useSettings();
   const st = s.settings;
   const [cats, setCats] = useState<Category[]>(st.categories);
+  // Saved from another section (turning the private side on adds its categories): show them, unless edits are pending here.
+  const savedCats = JSON.stringify(st.categories);
+  useEffect(() => { setCats(st.categories); }, [savedCats]);
   const [root, setRoot] = useState(st.storageRoot);
   const [folderT, setFolderT] = useState(st.folderTemplate);
   const [fileT, setFileT] = useState(st.filenameTemplate);
@@ -544,8 +548,9 @@ export function CategoriesSection() {
 
   const doSave = () => saving.run(async () => {
     const categories = cats.map((c) => {
-      const out: Category = { name: c.name.trim(), sendToAccounting: c.sendToAccounting };
-      if (c.accountingClassification?.trim()) out.accountingClassification = c.accountingClassification.trim();
+      const out: Category = { name: c.name.trim(), sendToAccounting: c.private ? false : c.sendToAccounting };
+      if (c.accountingClassification?.trim() && !c.private) out.accountingClassification = c.accountingClassification.trim();
+      if (c.private) out.private = true;
       return out;
     });
     await save({ categories, storageRoot: root.trim(), folderTemplate: folderT.trim(), filenameTemplate: fileT.trim() });
@@ -569,6 +574,7 @@ export function CategoriesSection() {
         <table className="w-full min-w-[32rem] text-sm">
           <thead><tr>
             <th className={th}>{t('cat.name')}</th>
+            {st.privateSpace && <th className={`${th} text-center`}>{t('cat.private')}</th>}
             <th className={`${th} text-center`}>{t('cat.send')}</th>
             <th className={th}>{t('cat.classification')}</th>
             <th className={th} />
@@ -577,14 +583,16 @@ export function CategoriesSection() {
             {cats.map((c, i) => (
               <tr key={i}>
                 <td className={td}><input aria-label={t('cat.name')} className={inputCls} value={c.name} onChange={(e) => setCat(i, { name: e.target.value })} /></td>
-                <td className={`${td} text-center`}><input type="checkbox" className="size-5" checked={c.sendToAccounting} onChange={(e) => setCat(i, { sendToAccounting: e.target.checked })} aria-label={t('cat.send')} /></td>
-                <td className={td}><ClassificationPicker value={c.accountingClassification ?? ''} list={morning.list} onChange={(v) => setCat(i, { accountingClassification: v })} /></td>
+                {st.privateSpace && <td className={`${td} text-center`}><input type="checkbox" className="size-5" checked={!!c.private} onChange={(e) => setCat(i, { private: e.target.checked })} aria-label={t('cat.private')} /></td>}
+                <td className={`${td} text-center`}><input type="checkbox" className="size-5" checked={c.sendToAccounting && !c.private} disabled={!!c.private} onChange={(e) => setCat(i, { sendToAccounting: e.target.checked })} aria-label={t('cat.send')} /></td>
+                <td className={td}>{c.private ? <span className="text-idle">—</span> : <ClassificationPicker value={c.accountingClassification ?? ''} list={morning.list} onChange={(v) => setCat(i, { accountingClassification: v })} />}</td>
                 <td className={td}><Button variant="ghost" onClick={() => { setCats(cats.filter((_, j) => j !== i)); setSaved(false); }}>{t('cat.remove')}</Button></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {st.privateSpace && <p className={hintCls}>{t('cat.privateHint')}</p>}
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
         {morning.list.state === 'off' && <span>{t('cat.classificationsNeedMorning')}</span>}
         {morning.list.state === 'loading' && <span className="inline-flex items-center gap-1.5"><Spinner className="size-3.5 text-accent" />{t('cat.classificationsLoading')}</span>}
@@ -649,6 +657,68 @@ function StorageInbox() {
       </label>
       <p className={hintCls}>{t('inbox.hint', { folder: s.settings.storageRoot || '/' })}</p>
       <ErrorText>{a.error}</ErrorText>
+    </div>
+  );
+}
+
+// ---------- private side (settings page only) ----------
+/** Business and private apart: a toggle, and the private documents' own base folder. Off by default. */
+export function PrivateSection() {
+  const { s, save } = useSettings();
+  const st = s.settings;
+  const [root, setRoot] = useState(st.privateRoot);
+  const [browsing, setBrowsing] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [added, setAdded] = useState(false);
+  const toggling = useAction();
+  const saving = useAction();
+  const toggle = (on: boolean) => toggling.run(async () => {
+    const before = st.categories.filter((c) => c.private).length;
+    await save({ privateSpace: on });
+    setAdded(on && before === 0);
+  });
+  const clean = root.trim();
+  const sameAsBusiness = clean !== '' && clean.replace(/\/+$/, '') === st.storageRoot.trim().replace(/\/+$/, '');
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted">{t('private.intro')}</p>
+      <div className="space-y-1 rounded-xl bg-ground p-3">
+        <label className="flex min-h-10 items-center gap-2 text-sm font-medium">
+          <input type="checkbox" className="size-5" checked={st.privateSpace} disabled={toggling.busy} onChange={(e) => void toggle(e.target.checked)} />
+          {t('private.toggle')}
+        </label>
+        <p className={hintCls}>{t('private.toggleHint')}</p>
+        <ErrorText>{toggling.error}</ErrorText>
+      </div>
+      {added && <Notice tone="ok">{t('private.categoriesAdded')}</Notice>}
+      {st.privateSpace && (
+        <>
+          <div>
+            <Field label={t('private.root')} hint={t('private.rootHint')}>
+              <input className={`${inputCls} ltr`} value={root} onChange={(e) => { setRoot(e.target.value); setSaved(false); }} />
+            </Field>
+            <div className="mt-2">
+              {browsing
+                ? <FolderPicker value={root} provider={st.storageProvider} onPick={(p) => { setRoot(p); setSaved(false); }} onClose={() => setBrowsing(false)} />
+                : (
+                  <Button variant="secondary" disabled={!storageConnected(s)} onClick={() => setBrowsing(true)}>
+                    <Icon name="folder" />{t('folders.browse')}
+                  </Button>
+                )}
+            </div>
+          </div>
+          {sameAsBusiness && <Notice tone="warn">{t('private.sameRoot')}</Notice>}
+          {clean === '' && st.privateRoot === '' && <Notice tone="warn">{t('private.noRoot')}</Notice>}
+          <p className={hintCls}>{t('private.existing')}</p>
+          <div className="flex items-center gap-2">
+            <Button loading={saving.busy} disabled={clean === st.privateRoot} onClick={() => saving.run(async () => { await save({ privateRoot: clean }); setRoot(clean); setSaved(true); })}>
+              {saving.busy ? t('common.saving') : t('common.save')}
+            </Button>
+            <Saved show={saved} />
+          </div>
+          <ErrorText>{saving.error}</ErrorText>
+        </>
+      )}
     </div>
   );
 }
@@ -732,16 +802,13 @@ export function ResetSection() {
 // ---------- telegram bot (settings page only) ----------
 /** The shared bot: one tap makes a pairing link; pressing Start in that chat connects it. */
 function SharedBot() {
-  const { s, save, app } = useSettings();
+  const { s, app } = useSettings();
   const url = s.settings.telegramRelayUrl;
   const status = useLoad(() => api.relayStatus(), [url, s.secrets.telegram_relay_auth]);
   const [link, setLink] = useState<string | null>(null);
   const [before, setBefore] = useState(0);
   const [invite, setInvite] = useState('');
-  const [addr, setAddr] = useState(url);
   const connect = useAction();
-  const saving = useAction();
-  const [saved, setSaved] = useState(false);
   const st = status.data;
   const chats = st?.chats ?? [];
 
@@ -760,11 +827,15 @@ function SharedBot() {
     await app.refreshSettings();
   });
   const unlink = (id: string) => connect.run(async () => { await api.relayUnlink(id); await status.reload(); });
-  const saveAddr = () => saving.run(async () => { await save({ telegramRelayUrl: addr.trim() }); setLink(null); setSaved(true); });
 
   return (
     <div className="space-y-3">
-      {!url && <Notice>{t('telegram.relayNone')}</Notice>}
+      {!url && (
+        <Notice>
+          {t(app.me.isAdmin ? 'telegram.relayNoneOwner' : 'telegram.relayNone')}{' '}
+          {app.me.isAdmin && <Link to="/settings/admin#shared-bot" className="font-semibold underline">{t('telegram.relayToAdmin')}</Link>}
+        </Notice>
+      )}
       {url && (
         <div className="space-y-2">
           {st?.botUsername && <p className="text-sm">{t('telegram.bot')} <bdi className="ltr font-medium">@{st.botUsername}</bdi></p>}
@@ -792,6 +863,21 @@ function SharedBot() {
           <ErrorText>{connect.error}</ErrorText>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The shared bot's address: set once by the server's owner, used by every user. Owner's management page only. */
+export function SharedBotAddress() {
+  const { s, save } = useSettings();
+  const url = s.settings.telegramRelayUrl;
+  const [addr, setAddr] = useState(url);
+  const saving = useAction();
+  const [saved, setSaved] = useState(false);
+  const saveAddr = () => saving.run(async () => { await save({ telegramRelayUrl: addr.trim() }); setSaved(true); });
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted">{t('sharedBot.intro')}</p>
       <Field label={t('telegram.relayUrl')} hint={t('telegram.relayUrlHint')}>
         <div className="flex gap-2">
           <input className={`${inputCls} ltr`} inputMode="url" placeholder="https://" value={addr} onChange={(e) => { setAddr(e.target.value); setSaved(false); }} />

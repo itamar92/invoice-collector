@@ -4,6 +4,7 @@ import { z, ZodError } from 'zod';
 import { AiOutputError, AiUnavailableError, aiWriteRecipe, getAiProvider } from './ai/provider.js';
 import type { AiProvider } from './ai/provider.js';
 import { emptyTotals, itemUsage, usageSummary } from './ai/usage.js';
+import { setInstanceSetting } from './accounts.js';
 import { currentUser, requireUser } from './auth.js';
 import {
   approveBackfill, BACKFILL_INTERRUPTED, backfillList, finishBackfill, skipBackfill, startBackfill,
@@ -19,13 +20,13 @@ import { withdrawShared } from './core/sharedRecipes.js';
 import { markedEmailIds, resetData } from './core/reset.js';
 import { suggestFilter } from './core/labelSuggest.js';
 import { suggestOwnTaxIds } from './core/notInvoice.js';
-import { reapplyVendorRecipe, reparseItem, setVendorDecision, vendorKeyFor } from './core/pipeline.js';
+import { changeItemSpace, processItem, reapplyVendorRecipe, reparseItem, setVendorDecision, SpaceChangeError, vendorKeyFor } from './core/pipeline.js';
 import { checkRecipe, compileRecipe, RecipeError } from './core/recipe.js';
 import {
   getActiveRecipe, getVendor, listVendors, publishOwnRecipes, recipeHistory, saveRecipe, setVendorCategory, setVendorStatus, upsertVendor,
 } from './core/recipeStore.js';
 import type { Item } from './core/items.js';
-import { FolderConflictError, FolderNotFoundError } from './core/types.js';
+import { FolderConflictError, FolderNotFoundError, TransientError } from './core/types.js';
 import type { Deps, ExtractedFields, ItemState } from './core/types.js';
 import { validateFields } from './core/validate.js';
 import { currentTenantId, getDb } from './db.js';
@@ -37,7 +38,8 @@ import { getSecret, secretStatus, SECRET_KEYS, setSecret } from './secrets.js';
 import { stats } from './stats.js';
 import { sanitizeError, summary, WORTH_WHERE, worthSince } from './summary.js';
 import type { SecretKey } from './secrets.js';
-import { getSettings, updateSettings } from './settings.js';
+import { categoriesFor, getSettings, updateSettings, withPrivateCategories } from './settings.js';
+import { IL_PRIVATE_CATEGORIES } from './defaults/il.js';
 import type { Settings } from './settings.js';
 import type { GmailSource } from './sources/gmail.js';
 import { refetchItem } from './sources/gmail.js';
@@ -116,13 +118,17 @@ const ListQuery = z.object({
   filed: z.enum(['1']).optional(),
   /** Leave out ignored and dismissed (rejected) documents. Ignored when `state` is given. */
   hideClosed: z.enum(['1']).optional(),
+  space: z.enum(['business', 'private']).optional(),
   sort: z.enum(ITEM_SORTS).optional(),
   dir: z.enum(['asc', 'desc']).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
 
-const StatsQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
+const StatsQuery = z.object({
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+  space: z.enum(['business', 'private']).optional(),
+});
 
 const Ids = z.object({ ids: z.array(z.string().min(1)).max(1000) }).strict();
 /** Catch-up check and send run in small batches so each request stays short; the page sends batch after batch. */
@@ -155,6 +161,7 @@ const SettingsPatch = z.object({
   filenameTemplate: z.string().min(1),
   categories: z.array(z.object({
     name: z.string().min(1), sendToAccounting: z.boolean(), accountingClassification: z.string().optional(),
+    private: z.boolean().optional(),
   }).strict()),
   ai: z.object({
     mode: z.enum(['anthropic', 'openai', 'gemini', 'ssh', 'none']),
@@ -178,6 +185,8 @@ const SettingsPatch = z.object({
   ownTaxIds: z.array(z.string().trim().regex(/^\d{8,9}$/)).max(5),
   autoApproveVendors: z.boolean(),
   storageInbox: z.boolean(),
+  privateSpace: z.boolean(),
+  privateRoot: z.string().max(500),
 }).partial().strict();
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown): RequestHandler =>
@@ -232,7 +241,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
 
   r.get('/stats', wrap((req, res) => {
     const q = parse(StatsQuery, req.query);
-    res.json(stats(q.year ?? clock().getFullYear()));
+    res.json(stats(q.year ?? clock().getFullYear(), q.space));
   }));
 
   r.post('/worker/run', wrap(async (_req, res) => {
@@ -254,7 +263,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
       : null;
     const filter = {
       state: q.state ?? (q.filed ? ['stored', 'done'] as ItemState[] : undefined), q: q.q || undefined, vendorKey: q.vendor,
-      category: q.category === '-' ? null : q.category, year: q.year, sort: q.sort, dir: q.dir,
+      category: q.category === '-' ? null : q.category, year: q.year, sort: q.sort, dir: q.dir, space: q.space,
       excludeState: q.hideClosed && !q.state ? ['ignored', 'dismissed'] as ItemState[] : undefined,
     };
     const items = (worthIds
@@ -326,7 +335,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const processed = PROCESSED.includes(item.state);
     if (!EDITABLE.includes(item.state) && !processed) throw new HttpError(409, 'item_not_editable');
     if (Object.keys(patch).length === 0) throw new HttpError(400, 'empty_patch');
-    if (patch.category && !getSettings().categories.some((c) => c.name === patch.category)) {
+    if (patch.category && !categoriesFor(getSettings(), null).some((c) => c.name === patch.category)) {
       throw new HttpError(400, 'unknown_category');
     }
     const empty: ExtractedFields = {
@@ -403,6 +412,27 @@ export function apiRouter(ctx: ApiContext): express.Router {
       transition(item.id, to, undefined, 'manual_retry');
     })(); // the worker picks it up on its next tick
     res.json(getItem(item.id));
+  }));
+
+  // The owner moves one document to the business or the private side (whatever its vendor is). A filed document
+  // moves to the other side's folder; see changeItemSpace for what happens with accounting.
+  r.put('/items/:id/space', wrap(async (req, res) => {
+    const { space } = parse(z.object({ space: z.enum(['business', 'private']) }).strict(), req.body);
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    if (item.state === 'dismissed' || item.state === 'ignored') throw new HttpError(409, 'item_already_final');
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected: fine unless a file has to move */ }
+    let r: Awaited<ReturnType<typeof changeItemSpace>>;
+    try { r = await changeItemSpace(item.id, space, deps, getSettings()); } catch (e) {
+      if (e instanceof SpaceChangeError) throw new HttpError(e.code === 'not_connected' ? 503 : 409, `space_${e.code}`);
+      if (e instanceof TransientError) throw new HttpError(502, 'storage_unavailable');
+      if ((e as Error).name === 'SqliteError') throw e;
+      throw new HttpError(502, 'storage_unavailable');
+    }
+    // Now business and never sent: the accounting step runs right away when connected (else on the next tick).
+    if (r.resend && deps) await processItem(item.id, deps);
+    res.json({ item: getItem(item.id)!, ...r });
   }));
 
   // The owner asks to read one unfiled document again with its vendor's current recipe (no AI).
@@ -563,7 +593,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const vendor = getVendor(key);
     if (!vendor) throw notFound('vendor');
     if (body.defaultCategory) {
-      if (!getSettings().categories.some((c) => c.name === body.defaultCategory)) {
+      if (!categoriesFor(getSettings(), null).some((c) => c.name === body.defaultCategory)) {
         throw new HttpError(400, 'unknown_category');
       }
     }
@@ -819,11 +849,18 @@ export function apiRouter(ctx: ApiContext): express.Router {
     if (patch.ai?.mode === 'ssh' && !currentUser(res)?.isAdmin) throw new HttpError(403, 'ssh_owner_only');
     // One cloud at a time: switching disconnects the other (its token is deleted).
     if (storageProvider !== undefined) chooseStorage(storageProvider);
+    // The shared bot's address is the owner's to set, and it applies to every user of the server.
+    if (patch.telegramRelayUrl !== undefined && !currentUser(res)?.isAdmin) throw new HttpError(403, 'owner_only');
     // The stored credential belongs to the hub it was issued by: never carry it over to another address.
     if (patch.telegramRelayUrl !== undefined && patch.telegramRelayUrl !== getSettings().telegramRelayUrl) {
       setSecret('telegram_relay_auth', null);
     }
+    if (patch.telegramRelayUrl !== undefined) setInstanceSetting('telegramRelayUrl', patch.telegramRelayUrl);
     const sharing = patch.shareRecipes !== undefined && patch.shareRecipes !== getSettings().shareRecipes ? patch.shareRecipes : null;
+    // Private side turned on: it gets its starter categories, unless the owner already has private ones.
+    if (patch.privateSpace === true && !getSettings().privateSpace) {
+      patch.categories = withPrivateCategories(patch.categories ?? getSettings().categories, IL_PRIVATE_CATEGORIES);
+    }
     const updated = updateSettings(patch as Partial<Settings>);
     // Turning sharing off withdraws what this user shared; turning it on offers their recipes again.
     if (sharing === false) withdrawShared();

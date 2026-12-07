@@ -199,7 +199,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
           {problems.length > 0 && (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn-tint px-3 py-2 text-sm">
               <span>{t('banner.disconnected', { names: problems.join(', ') })}</span>
-              <Link to="/settings" className="font-semibold text-accent-deep underline">{t('banner.fix')}</Link>
+              <Link to="/settings/connections" className="font-semibold text-accent-deep underline">{t('banner.fix')}</Link>
             </div>
           )}
           <Outlet />

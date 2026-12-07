@@ -224,6 +224,15 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Business / private. `space` is the owner's own choice for one document; NULL follows the vendor (a personal
+    // vendor's documents are private). `kind`: what the sorting step recognised (server/core/notInvoice.ts).
+    version: 12,
+    sql: `
+      ALTER TABLE items ADD COLUMN space TEXT CHECK (space IN ('business', 'private'));
+      ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense';
+    `,
+  },
 ];
 
 export function migrate(db: Db, migrations = MIGRATIONS): void {

@@ -77,7 +77,7 @@ export default function MorningDrafts() {
   // Fields fixed here since the list loaded, by item id (the list itself comes from Morning and is not reloaded).
   const [fixed, setFixed] = useState<Map<string, ExtractedFields>>(new Map());
   const { settings } = useApp();
-  const categories = settings?.settings.categories ?? [];
+  const categories = (settings?.settings.categories ?? []).filter((c) => !c.private); // Morning: business only
   const rows = (list.data?.rows ?? []).map((r): DraftRow => {
     const f = r.item && fixed.get(r.item.id);
     if (!r.item || !f) return r;
@@ -99,7 +99,7 @@ export default function MorningDrafts() {
 
       {list.data && !list.data.configured && (
         <Notice tone="warn">
-          {t('drafts.notConfigured')} <Link to="/settings" className="font-semibold underline">{t('drafts.toSettings')}</Link>
+          {t('drafts.notConfigured')} <Link to="/settings/connections" className="font-semibold underline">{t('drafts.toSettings')}</Link>
         </Notice>
       )}
       <ErrorText>{list.error}</ErrorText>
@@ -129,7 +129,7 @@ function DraftCard({ row, clsTitle, result, onDone, onFixed }: {
   onFixed: (itemId: string, f: ExtractedFields) => void;
 }) {
   const { settings } = useApp();
-  const categories = settings?.settings.categories ?? [];
+  const categories = (settings?.settings.categories ?? []).filter((c) => !c.private); // Morning: business only
   const { draft: d, item } = row;
   const f = item?.fields ?? null;
   const act = useAction();
@@ -248,7 +248,7 @@ function DraftCard({ row, clsTitle, result, onDone, onFixed }: {
       {item && !item.classificationId && (
         <Notice tone="warn">
           {t('drafts.noClassification', { category: f?.category ?? '—' })}{' '}
-          <Link to="/settings" className="font-semibold underline">{t('drafts.toSettings')}</Link>
+          <Link to="/settings/connections" className="font-semibold underline">{t('drafts.toSettings')}</Link>
         </Notice>
       )}
       <ErrorText>{act.error}</ErrorText>

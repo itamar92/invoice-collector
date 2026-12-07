@@ -1,10 +1,10 @@
-import type { ExtractedFields, ItemState, Reason } from '../server/core/types.js';
+import type { DocKind, ExtractedFields, ItemState, Reason, Space } from '../server/core/types.js';
 import type { Category, Settings, StorageProvider } from '../server/settings.js';
 import type { SecretKey } from '../server/secrets.js';
 import type { Stats } from '../server/stats.js';
 import { tDyn } from './i18n/he.js';
 
-export type { Category, StorageProvider, ExtractedFields, ItemState, Reason, SecretKey, Settings, Stats };
+export type { Category, DocKind, StorageProvider, ExtractedFields, ItemState, Reason, SecretKey, Settings, Space, Stats };
 
 export interface Summary {
   attention: number; awaitingVendor: number; awaitingBackfillApproval: number; waitingAi: number; worthALook: number; missedOpen: number;
@@ -37,9 +37,15 @@ export interface Item {
   reason: Reason | null; fields: ExtractedFields | null; provenance: 'recipe' | 'ai' | 'manual' | null;
   vendorKey: string | null; recipeFailed: boolean; storagePath: string | null; accountingRef: string | null;
   accountingMode: string | null; attempts: number; createdAt: string; updatedAt: string;
+  /** Business or private; `spaceOverride` is the owner's own choice for this document (null: it follows the vendor). */
+  space: Space; spaceOverride: Space | null; kind: DocKind;
   /** Lists only: the document's text was extracted (a recipe can be written from it). */
   hasText?: boolean;
   email?: ItemEmail | null;
+}
+/** PUT /items/:id/space: what moving the document did. */
+export interface SpaceResult {
+  item: Item; moved: boolean; oldCopy: 'removed' | 'not_found' | 'left' | 'none'; sentBefore: boolean; resend: boolean;
 }
 /** Calls and tokens over some AI calls; `unknownCalls` reported no token counts (SSH agent). */
 export interface AiUsageTotals { calls: number; inputTokens: number; outputTokens: number; unknownCalls: number }
@@ -201,18 +207,24 @@ export const api = {
   setUserDisabled: (id: string, disabled: boolean) => send<void>('POST', `/api/admin/users/${enc(id)}/disabled`, { disabled }),
   /** `quiet`: the periodic refresh, without the loading bar. */
   summary: (quiet = false) => get<Summary>('/api/summary', quiet),
-  stats: (year?: number) => get<Stats>(`/api/stats${year ? `?year=${year}` : ''}`),
+  stats: (year?: number, space?: Space) => {
+    const p = new URLSearchParams();
+    if (year) p.set('year', String(year));
+    if (space) p.set('space', space);
+    return get<Stats>(`/api/stats${p.size ? `?${p}` : ''}`);
+  },
   runWorker: () => send<Summary>('POST', '/api/worker/run'),
 
   items: (q: {
     state?: ItemState; q?: string; worth?: boolean; vendor?: string; limit?: number; offset?: number;
-    category?: string; year?: number; filed?: boolean; hideClosed?: boolean; sort?: ItemSort; dir?: 'asc' | 'desc';
+    category?: string; year?: number; filed?: boolean; hideClosed?: boolean; sort?: ItemSort; dir?: 'asc' | 'desc'; space?: Space;
   } = {}) => {
     const p = new URLSearchParams();
     if (q.state) p.set('state', q.state);
     if (q.category) p.set('category', q.category);
     if (q.year) p.set('year', String(q.year));
     if (q.filed) p.set('filed', '1');
+    if (q.space) p.set('space', q.space);
     if (q.hideClosed) p.set('hideClosed', '1');
     if (q.sort) p.set('sort', q.sort);
     if (q.dir) p.set('dir', q.dir);
@@ -227,6 +239,8 @@ export const api = {
   pdfUrl: (id: string) => `/api/items/${enc(id)}/pdf`,
   saveFields: (id: string, patch: Partial<ExtractedFields>) =>
     send<{ item: Item; valid: boolean; problems: Reason[] }>('PUT', `/api/items/${enc(id)}/fields`, patch),
+  /** Moves the document to the business or the private side (a filed one moves folder too). */
+  setSpace: (id: string, space: Space) => send<SpaceResult>('PUT', `/api/items/${enc(id)}/space`, { space }),
   retry: (id: string) => send<Item & { refetched?: number }>('POST', `/api/items/${enc(id)}/retry`),
   dismiss: (id: string) => send<Item>('POST', `/api/items/${enc(id)}/dismiss`),
   /** Deletes the filed copy from the cloud, takes back the Morning draft when possible, and dismisses. */

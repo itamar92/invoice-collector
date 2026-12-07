@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, onRequestsInFlight } from '../api.js';
-import type { AiUsageTotals, Item, ItemState, Me, SettingsResponse, Summary } from '../api.js';
+import type { AiUsageTotals, Item, ItemState, Me, SettingsResponse, Space, Summary } from '../api.js';
 import { t, tDyn } from '../i18n/he.js';
 
 // ---------- app-wide state ----------
@@ -222,6 +222,26 @@ export function StateBadge({ state }: { state: ItemState }) {
       <Dot className={DOT[state]} />{stateLabel(state)}
     </span>
   );
+}
+/** Business / private switch above a list; `null` = both. Rendered only while the private side is on. */
+export function SpaceTabs({ value, onChange }: { value: Space | null; onChange: (s: Space | null) => void }) {
+  const opts: { v: Space | null; label: string }[] = [
+    { v: null, label: t('space.all') }, { v: 'business', label: t('space.business') }, { v: 'private', label: t('space.private') },
+  ];
+  return (
+    <div role="group" aria-label={t('space.label')} className="inline-flex rounded-full bg-ground-deep p-1">
+      {opts.map((o) => (
+        <button key={o.v ?? 'all'} type="button" aria-pressed={value === o.v} onClick={() => onChange(o.v)}
+          className={`min-h-9 rounded-full px-4 text-sm transition-colors ${value === o.v ? 'bg-white font-semibold text-ink shadow-soft' : 'font-medium text-muted hover:text-ink'}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+/** A small mark on a private document's row, where business and private are listed together. */
+export function PrivateMark() {
+  return <span className="inline-block rounded-md bg-info-tint px-1.5 py-0.5 align-middle text-xs font-semibold">{t('space.private')}</span>;
 }
 export function CountBadge({ n, tone = 'red' }: { n: number; tone?: 'red' | 'slate' }) {
   if (!n) return null;

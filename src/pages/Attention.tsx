@@ -16,7 +16,8 @@ const DECISIONS = ['business', 'personal', 'ignored'] as const satisfies readonl
  * Used by Attention and inline on the Backfill page.
  */
 export function VendorDecisions({ onDecided }: { onDecided?: () => void }) {
-  const { refreshSummary } = useApp();
+  const { refreshSummary, settings } = useApp();
+  const splitOn = !!settings?.settings.privateSpace;
   const load = useLoad(async () => {
     const [vendors, waiting] = await Promise.all([api.vendors(), api.items({ state: 'awaiting_vendor', limit: 200 })]);
     const byVendor = new Map<string, Item[]>();
@@ -55,7 +56,7 @@ export function VendorDecisions({ onDecided }: { onDecided?: () => void }) {
               {DECISIONS.map((s) => (
                 <Button key={s} variant={s === 'business' ? 'primary' : s === 'ignored' ? 'danger' : 'secondary'}
                   className={s === 'ignored' ? 'ms-auto sm:ms-3' : 'min-w-20 flex-1 sm:flex-none'}
-                  loading={act.is(`${v.key}:${s}`)} disabled={act.busy} title={t(`vendorStatus.${s}Hint`)} onClick={() => decide(v, s)}>
+                  loading={act.is(`${v.key}:${s}`)} disabled={act.busy} title={t(s === 'personal' && splitOn ? 'vendorStatus.personalHintSplit' : `vendorStatus.${s}Hint`)} onClick={() => decide(v, s)}>
                   {t(`vendorStatus.${s}`)}
                 </Button>
               ))}

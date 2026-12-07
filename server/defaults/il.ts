@@ -37,6 +37,17 @@ const CATEGORY_NAMES = [
   'תרומות',
 ];
 
+/** Starter categories for private papers, added when the private side is first turned on. */
+export const IL_PRIVATE_CATEGORIES = [
+  'פרטי - מוצרי חשמל ואלקטרוניקה',
+  'פרטי - בית וריהוט',
+  'פרטי - חשבונות בית',
+  'פרטי - רכב',
+  'פרטי - בריאות',
+  'פרטי - ביטוחים',
+  'פרטי - אחר',
+] as const;
+
 export const IL_DEFAULTS: Settings = {
   locale: 'he',
   currency: 'ILS',
@@ -69,4 +80,6 @@ export const IL_DEFAULTS: Settings = {
   ownTaxIds: [],
   autoApproveVendors: true,
   storageInbox: false,
+  privateSpace: false,
+  privateRoot: '',
 };

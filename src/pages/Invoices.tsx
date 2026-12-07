@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Item, ItemSort, ItemState } from '../api.js';
+import type { Item, ItemSort, ItemState, Space } from '../api.js';
 import {
-  Avatar, Button, EmailLine, Empty, ErrorText, Icon, fmtDate, fmtMoney, inputCls, itemTitle, Loading, Notice, PageTitle, reasonLabel, rowCls,
-  StateBadge, stateLabel, useAction, useApp, useLoad,
+  Avatar, Button, EmailLine, Empty, ErrorText, Icon, fmtDate, fmtMoney, inputCls, itemTitle, Loading, Notice, PageTitle, PrivateMark, reasonLabel, rowCls,
+  SpaceTabs, StateBadge, stateLabel, useAction, useApp, useLoad,
 } from '../components/ui.js';
 import { t } from '../i18n/he.js';
 
@@ -30,6 +30,7 @@ export default function Invoices() {
   const category = params.get('category') || undefined;
   const year = Number(params.get('year')) || undefined;
   const filed = params.get('filed') === '1';
+  const spaceParam = params.get('space');
   // Hide ignored and rejected documents; remembered on this device. A state picked in the list wins.
   const [hideClosed, setHideClosed] = useState(readHide);
   const toggleHide = () => {
@@ -47,11 +48,14 @@ export default function Invoices() {
   const [ignoreVendors, setIgnoreVendors] = useState(false);
   const [outcome, setOutcome] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const removing = useAction();
-  const { refreshSummary } = useApp();
+  const { refreshSummary, settings } = useApp();
+  // Business and private apart: only while the private side is on.
+  const split = !!settings?.settings.privateSpace;
+  const space: Space | undefined = split && (spaceParam === 'business' || spaceParam === 'private') ? spaceParam : undefined;
 
   const list = useLoad(
-    () => api.items({ state, q: q || undefined, category, year, filed, hideClosed: hiding, sort, dir, limit: PAGE, offset: page * PAGE }),
-    [state, q, category, year, filed, hiding, sort, dir, page],
+    () => api.items({ state, q: q || undefined, category, year, filed, hideClosed: hiding, sort, dir, space, limit: PAGE, offset: page * PAGE }),
+    [state, q, category, year, filed, hiding, sort, dir, space, page],
   );
   const set = (patch: Record<string, string | null>) => {
     const n = new URLSearchParams(params);
@@ -117,6 +121,7 @@ export default function Invoices() {
         </div>
       </div>
       {outcome && <Notice tone={outcome.tone}>{outcome.text}</Notice>}
+      {split && <SpaceTabs value={space ?? null} onChange={(v) => set({ space: v })} />}
       <form className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[14rem_minmax(0,1fr)_auto]" onSubmit={(e) => { e.preventDefault(); set({ q: text.trim() || null }); }}>
         <select className={`${inputCls} col-span-2 sm:col-span-1`} value={state ?? ''} onChange={(e) => set({ state: e.target.value || null })} aria-label={t('common.state')}>
           <option value="">{t('common.all')}</option>
@@ -158,7 +163,10 @@ export default function Invoices() {
                       : <Avatar name={itemTitle(i)} />}
                   </span>
                   <span className="col-start-2 row-start-1 min-w-0">
-                    <span className="block truncate font-medium">{itemTitle(i)}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{itemTitle(i)}</span>
+                      {split && !space && i.space === 'private' && <PrivateMark />}
+                    </span>
                     <EmailLine item={i} />
                   </span>
                   <span className="hidden min-w-0 truncate text-sm md:col-start-3 md:row-start-1 md:block">{i.fields?.category ?? <span className="text-idle">—</span>}</span>
