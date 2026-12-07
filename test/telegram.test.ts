@@ -149,3 +149,26 @@ test('the Bot API client reports Telegram’s reason and never the token or URL'
   assert.deepEqual(await telegramApi(token, ok).download('abc'), JPEG);
   assert.deepEqual(urls, [`https://api.telegram.org/bot${token}/getFile`, `https://api.telegram.org/file/bot${token}/photos/1.jpg`]);
 });
+
+test('own bot: /recent answers from the instance, only for an allowed chat', async () => {
+  const { api, sent } = fakeApi();
+  await handleUpdate(api, photo(), ctx);
+  sent.length = 0;
+
+  await handleUpdate(api, { update_id: 2, message: { message_id: 2, chat: { id: CHAT }, text: '/recent@demo_bot' } }, ctx);
+  assert.match(sent[0].text, /המסמכים האחרונים/);
+  assert.match(sent[0].text, /סופר דמו · 118\.00 ILS · 14\/06\/2026 · ממתין לסיווג ספק/);
+
+  await handleUpdate(api, { update_id: 3, message: { message_id: 3, chat: { id: 777 }, text: '/recent' } }, ctx);
+  assert.match(sent[1].text, /עדיין לא מחובר/); // a stranger gets the chat id, never the documents
+  assert.doesNotMatch(sent[1].text, /סופר דמו/);
+});
+
+test('own bot: /attention counts the documents waiting for the owner', async () => {
+  const { api, sent } = fakeApi();
+  await handleUpdate(api, photo(), ctx); // a new vendor waits for the owner's decision
+  sent.length = 0;
+  await handleUpdate(api, { update_id: 2, message: { message_id: 2, chat: { id: CHAT }, text: '/attention' } }, ctx);
+  assert.match(sent[0].text, /מסמך אחד מחכה לטיפול/);
+  assert.match(sent[0].text, /ממתין לסיווג ספק/);
+});

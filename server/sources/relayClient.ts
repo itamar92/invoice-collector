@@ -1,6 +1,7 @@
 import type { Deps } from '../core/types.js';
 import { getSecret } from '../secrets.js';
 import { getSettings } from '../settings.js';
+import { runChatCommand } from './chatCommands.js';
 import { BOT_MSG, intakeDocument, sleep, type BotContext } from './telegram.js';
 
 /**
@@ -13,6 +14,8 @@ export class RelayError extends Error {
   constructor(readonly status: number, readonly code: string) { super(`relay: ${code}`); this.name = 'RelayError'; }
 }
 
+/** A document waiting at the hub, or (`command` set) a chat command such as "recent" the instance is to answer. */
+export interface RelayUpdate { id: number; fileName: string | null; command?: string | null }
 export interface RelayChat { id: string; name: string | null; linkedAt: string }
 export interface RelayClient {
   /** Registers this instance; the result is its credential (stored as the secret telegram_relay_auth). */
@@ -20,7 +23,7 @@ export interface RelayClient {
   pair(): Promise<{ url: string; expiresAt: string }>;
   status(): Promise<{ botUsername: string | null; chats: RelayChat[] }>;
   unlink(chatId: string): Promise<void>;
-  updates(waitSec: number): Promise<{ id: number; fileName: string | null }[]>;
+  updates(waitSec: number): Promise<RelayUpdate[]>;
   file(id: number): Promise<Buffer>;
   done(id: number, reply: string): Promise<void>;
 }
@@ -53,7 +56,7 @@ export function relayClient(baseUrl: string, auth: string | null, fetchFn: typeo
     status: () => json('GET', '/status'),
     unlink: async (chatId) => { await call('DELETE', `/chats/${encodeURIComponent(chatId)}`); },
     updates: async (waitSec) =>
-      (await json<{ updates: { id: number; fileName: string | null }[] }>('GET', `/updates?wait=${waitSec}`, undefined, (waitSec + 15) * 1000)).updates,
+      (await json<{ updates: RelayUpdate[] }>('GET', `/updates?wait=${waitSec}`, undefined, (waitSec + 15) * 1000)).updates,
     file: async (id) => Buffer.from(await (await call('GET', `/updates/${id}/file`, undefined, 90_000)).arrayBuffer()),
     done: async (id, reply) => { await call('POST', `/updates/${id}/done`, { reply: reply.slice(0, 1500) }); },
   };
@@ -68,6 +71,10 @@ export async function relayPass(client: RelayClient, ctx: BotContext, waitSec: n
   const updates = await client.updates(waitSec);
   for (const u of updates) {
     let reply: string;
+    if (u.command) { // a chat command: answer from this user's own data
+      await client.done(u.id, runChatCommand(u.command));
+      continue;
+    }
     try {
       reply = await intakeDocument(await client.file(u.id), u.fileName ?? `telegram-${u.id}`, ctx);
     } catch (e) {
