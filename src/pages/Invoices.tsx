@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import type { Item, ItemSort, ItemState, Space } from '../api.js';
 import {
-  Avatar, Button, EmailLine, Empty, ErrorText, Icon, fmtDate, fmtMoney, inputCls, itemTitle, Loading, Notice, PageTitle, PrivateMark, reasonLabel, rowCls,
-  SpaceTabs, StateBadge, stateLabel, useAction, useApp, useLoad,
+  Avatar, Button, EmailLine, Empty, ErrorText, Icon, fmtDate, fmtMoney, inputCls, itemTitle, Loading, Notice, PageTitle, reasonLabel, rowCls,
+  StateBadge, stateLabel, useAction, useApp, useLoad,
 } from '../components/ui.js';
 import { t } from '../i18n/he.js';
 
@@ -19,7 +19,8 @@ const SORTS: ItemSort[] = ['vendor', 'category', 'state', 'date', 'total'];
 /** First click on a column: names A→Z, dates and amounts largest/newest first. */
 const FIRST_DIR: Record<ItemSort, 'asc' | 'desc'> = { vendor: 'asc', category: 'asc', state: 'asc', date: 'desc', total: 'desc' };
 
-export default function Invoices() {
+/** Every document of one side: business by default; the private side shows its own list with `space="private"`. */
+export default function Invoices({ space: side = 'business' }: { space?: Space }) {
   const [params, setParams] = useSearchParams();
   const state = (params.get('state') as ItemState | null) || undefined;
   const q = params.get('q') ?? '';
@@ -30,7 +31,6 @@ export default function Invoices() {
   const category = params.get('category') || undefined;
   const year = Number(params.get('year')) || undefined;
   const filed = params.get('filed') === '1';
-  const spaceParam = params.get('space');
   // Hide ignored and rejected documents; remembered on this device. A state picked in the list wins.
   const [hideClosed, setHideClosed] = useState(readHide);
   const toggleHide = () => {
@@ -51,7 +51,7 @@ export default function Invoices() {
   const { refreshSummary, settings } = useApp();
   // Business and private apart: only while the private side is on.
   const split = !!settings?.settings.privateSpace;
-  const space: Space | undefined = split && (spaceParam === 'business' || spaceParam === 'private') ? spaceParam : undefined;
+  const space: Space | undefined = split ? side : undefined;
 
   const list = useLoad(
     () => api.items({ state, q: q || undefined, category, year, filed, hideClosed: hiding, sort, dir, space, limit: PAGE, offset: page * PAGE }),
@@ -109,7 +109,7 @@ export default function Invoices() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <PageTitle>{t('invoices.title')}</PageTitle>
+        <PageTitle>{t(space === 'private' ? 'nav.privateDocs' : 'invoices.title')}</PageTitle>
         <div className="flex flex-wrap items-center gap-2">
         <Button variant={hideClosed ? 'secondary' : 'ghost'} aria-pressed={hideClosed} disabled={!!state} onClick={toggleHide}
           title={state ? t('invoices.hideClosedOff') : undefined}>
@@ -121,7 +121,6 @@ export default function Invoices() {
         </div>
       </div>
       {outcome && <Notice tone={outcome.tone}>{outcome.text}</Notice>}
-      {split && <SpaceTabs value={space ?? null} onChange={(v) => set({ space: v })} />}
       <form className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[14rem_minmax(0,1fr)_auto]" onSubmit={(e) => { e.preventDefault(); set({ q: text.trim() || null }); }}>
         <select className={`${inputCls} col-span-2 sm:col-span-1`} value={state ?? ''} onChange={(e) => set({ state: e.target.value || null })} aria-label={t('common.state')}>
           <option value="">{t('common.all')}</option>
@@ -165,7 +164,6 @@ export default function Invoices() {
                   <span className="col-start-2 row-start-1 min-w-0">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-medium">{itemTitle(i)}</span>
-                      {split && !space && i.space === 'private' && <PrivateMark />}
                     </span>
                     <EmailLine item={i} />
                   </span>

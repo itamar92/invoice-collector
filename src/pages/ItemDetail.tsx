@@ -224,6 +224,26 @@ export default function ItemDetail() {
         </div>
       )}
 
+      {split && item.fields && (
+        <div className="panel flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+          <Icon name="box" className="text-accent-deep" />
+          {item.thing && !item.thing.hidden ? (
+            <>
+              <span className="flex-1">{t('things.item.in')}</span>
+              <Link to={`/private/things#thing-${item.thing.id}`} className="font-semibold text-accent underline">{t('things.item.open')}</Link>
+            </>
+          ) : (
+            <>
+              <span className="flex-1 text-muted">{t('things.item.hint')}</span>
+              <Button variant="secondary" loading={act.is('thing')} disabled={act.busy}
+                onClick={() => act.run(async () => { await api.addThingFromItem(item.id); await load.reload(); }, 'thing')}>
+                {t('things.item.add')}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Phone: fields first, the document below. Desktop: side by side, the document stays in view. */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
         <Card title={t('item.fields')}>

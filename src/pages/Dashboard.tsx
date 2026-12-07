@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import type { Space, Stats } from '../api.js';
-import { ButtonLink, Card, Dot, Empty, ErrorText, fmtMoney, inputCls, Loading, PageTitle, rowCls, SpaceTabs, useApp, useLoad } from '../components/ui.js';
+import { ButtonLink, Card, Dot, Empty, ErrorText, fmtMoney, inputCls, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
 import type { MessageKey } from '../i18n/he.js';
 import { t } from '../i18n/he.js';
 
@@ -13,7 +13,7 @@ interface Series { key: string; label: string; color: string; link: string; coun
 
 /** The filed documents of one category in one year, as counted here, on the invoices page. */
 const docsLink = (year: number, category: string | null, space: Space | null) =>
-  `/invoices?${new URLSearchParams({ filed: '1', year: String(year), category: category ?? '-', ...(space ? { space } : {}) })}`;
+  `/invoices?${new URLSearchParams({ filed: '1', year: String(year), category: category ?? '-' })}`;
 
 /**
  * One series per category, each shown on its own. The colour is tied to the category: its place in the settings
@@ -115,8 +115,7 @@ export default function Dashboard() {
   const [active, setActive] = useState<string | null>(null);
   // Business and private apart (only while the private side is on); business first, as it was before the split.
   const split = !!settings?.settings.privateSpace;
-  const [picked, setPicked] = useState<Space | null>('business');
-  const space = split ? picked : null;
+  const space: Space | null = split ? 'business' : null;
   const load = useLoad(() => api.stats(year, space ?? undefined), [year, space]);
   const s = load.data;
   const configured = settings!.settings.categories.map((c) => c.name);
@@ -136,7 +135,6 @@ export default function Dashboard() {
         {t('dash.title')}
       </PageTitle>
       <p className="text-sm text-muted">{t('dash.intro')}</p>
-      {split && <SpaceTabs value={space} onChange={setPicked} />}
       <NotFiledYet />
       {load.loading && !s && <Loading rows={3} />}
       <ErrorText>{load.error}</ErrorText>

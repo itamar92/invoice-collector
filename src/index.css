@@ -54,6 +54,12 @@
   a { text-underline-offset: 3px; }
 }
 
+/* The private side: same shapes, its own plum accent on a cooler ground, so it is clear which side you are on. */
+html[data-side="private"] {
+  --color-accent: #7a3f98; --color-accent-deep: #5d2c77; --color-accent-tint: #f1e4f8;
+  --color-ground: #f6f1f8; --color-ground-deep: #ece3f0; --color-line: #e8deec; --color-line-strong: #d2c3d9;
+}
+
 /* Chart series: sixteen category colours, assigned in order; every category is shown on its own (past 16 they repeat). */
 :root {
   --cat-1: #2a78d6; --cat-2: #eb6834; --cat-3: #1baf7a; --cat-4: #eda100;

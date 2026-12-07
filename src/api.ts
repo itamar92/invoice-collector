@@ -47,6 +47,30 @@ export interface Item {
 export interface SpaceResult {
   item: Item; moved: boolean; oldCopy: 'removed' | 'not_found' | 'left' | 'none'; sentBefore: boolean; resend: boolean;
 }
+/** Something the owner bought ("my things"); `space`/`hasPdf`/`category` come from its document, when it has one. */
+export interface Thing {
+  id: number; itemId: string | null; name: string; model: string | null; store: string | null;
+  purchasedAt: string | null; price: number | null; currency: string | null; warrantyUntil: string | null;
+  notes: string | null; source: 'auto' | 'manual'; createdAt: string; updatedAt: string;
+  space: Space | null; hasPdf: boolean; category: string | null;
+}
+export type ThingFields = Pick<Thing, 'name' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes'>;
+/** A period of documents for the accountant (dates as YYYY-MM-DD, both included). */
+export interface Period { from: string; to: string }
+export interface AccountantPreset extends Period { key: 'prev_vat' | 'cur_vat' | 'this_year' | 'last_year'; label: string }
+export interface AccountantRow {
+  id: string; date: string; vendor: string | null; docNumber: string | null; category: string | null;
+  total: number | null; currency: string; fileName: string; late: boolean;
+}
+export interface CurrencyTotal { currency: string; count: number; net: number; vat: number; total: number }
+/** GET /accountant/preview: what a package for the period would hold. `pending`: documents of the period not filed yet. */
+export interface AccountantPreview { period: Period; label: string; rows: AccountantRow[]; totals: CurrencyTotal[]; late: number; pending: number }
+/** One package: a folder in the cloud with the PDFs and an Excel summary. `uploaded` of `count` while it is being filled. */
+export interface AccountantPackage {
+  id: number; createdAt: string; period: Period; label: string; folder: string; status: 'building' | 'ready' | 'failed';
+  error: string | null; summaryPath: string | null; finishedAt: string | null;
+  count: number; uploaded: number; late: number; totals: CurrencyTotal[]; running: boolean;
+}
 /** Calls and tokens over some AI calls; `unknownCalls` reported no token counts (SSH agent). */
 export interface AiUsageTotals { calls: number; inputTokens: number; outputTokens: number; unknownCalls: number }
 export interface AiUsageSummary { today: AiUsageTotals; month: AiUsageTotals; total: AiUsageTotals; backfill: AiUsageTotals }
@@ -63,6 +87,8 @@ export interface ItemEvent { at: string; from: string | null; to: string; note: 
 export type ItemDetail = Item & {
   events: ItemEvent[]; emailMode: 'ongoing' | 'backfill' | 'manual' | null; hasText: boolean; aiUsage: AiUsageTotals;
   email: ItemEmail | null;
+  /** The entry this document has in "my things" (hidden: the owner removed it). */
+  thing: { id: number; hidden: boolean } | null;
 };
 
 export type VendorStatus = 'business' | 'personal' | 'ignored' | 'unreviewed';
@@ -284,6 +310,17 @@ export const api = {
     send<{ check: RecipeCheck; text: string }>('POST', `/api/vendors/${enc(key)}/recipe/test`, { itemId, recipe }),
   setAiAlways: (key: string, value: boolean) => send<{ ok: true; reapplied: Reapplied }>('PUT', `/api/vendors/${enc(key)}/ai-always`, { value }),
 
+  things: (quiet = false) => get<{ things: Thing[] }>('/api/things', quiet),
+  addThingFromItem: (itemId: string) => send<Thing>('POST', '/api/things', { itemId }),
+  addThing: (f: Partial<ThingFields> & { name: string }) => send<Thing>('POST', '/api/things', f),
+  saveThing: (id: number, f: Partial<ThingFields>) => send<Thing>('PUT', `/api/things/${id}`, f),
+  removeThing: (id: number) => del<{ ok: true }>(`/api/things/${id}`),
+  accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),
+  accountantPreview: (p: Period) => get<AccountantPreview>(`/api/accountant/preview?from=${p.from}&to=${p.to}`),
+  /** 202: the folder is filled in the background; poll `accountant()` while a package is `running`. */
+  createPackage: (p: Period) => send<AccountantPackage>('POST', '/api/accountant/packages', { from: p.from, to: p.to }),
+  retryPackage: (id: number) => send<AccountantPackage>('POST', `/api/accountant/packages/${id}/retry`),
+  deletePackage: (id: number) => del<{ ok: true }>(`/api/accountant/packages/${id}`),
   backfill: (quiet = false) => get<BackfillStatus>('/api/backfill', quiet),
   /** 202: the run continues in the background; 409 backfill_running if one is already going. */
   startBackfill: () => send<{ started: true }>('POST', '/api/backfill/start'),

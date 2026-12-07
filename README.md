@@ -16,7 +16,12 @@ overridable in Settings.
 - Filing to Dropbox or Google Drive (one at a time, chosen in Settings) with configurable folder and filename templates; never overwrites existing files.
 - Morning expense hand-off with duplicate and personal-vendor safeguards.
 - Optional private side (off by default): private documents (a personal vendor's, or ones moved by hand) are filed under
-  their own base folder with their own categories, listed apart from business ones, and never sent to accounting.
+  their own base folder with their own categories and never sent to accounting. The private side is its own section
+  of the app (a business/private switch, its own menu and colours): a searchable home, and "my things" — one card per
+  purchase (model, store, date, price, warranty end) made from documents in equipment categories, business ones included.
+- Optional accountant packages, for a business whose accounting program has no API: pick a period (a two-month VAT
+  period, a year, or any dates) and the app fills a cloud folder with that period's PDFs and an Excel summary. Share the
+  parent folder with the accountant once; each document goes into one package only, and late arrivals are marked.
 - Secrets encrypted at rest (AES-256-GCM); never returned by any HTTP response.
 - One container, SQLite in a volume, `GET /healthz` for health checks.
 

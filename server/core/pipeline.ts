@@ -420,11 +420,11 @@ async function store(item: Item, deps: Deps): Promise<void> {
  * Puts `pdf` in `folder` under `filename`, or the next free `_N` name. Never uploads twice: a file with the same
  * content already there is used as it is. Null when no name up to `_MAX_SUFFIX` is free.
  */
-async function fileInto(
+export async function fileInto(
   storage: StorageDestination, folder: string, filename: string, pdf: Buffer,
 ): Promise<{ path: string; note?: string } | null> {
   for (let n = 1; n <= MAX_SUFFIX; n++) {
-    const name = n === 1 ? filename : filename.replace(/\.pdf$/, `_${n}.pdf`);
+    const name = n === 1 ? filename : filename.replace(/(\.[A-Za-z0-9]+)$/, `_${n}$1`);
     const ex = await storage.exists(folder, name, pdf);
     if (ex.exists && ex.sameContent) return { path: joinPath(folder, name), note: 'already_in_storage' };
     if (!ex.exists) {

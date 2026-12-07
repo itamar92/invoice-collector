@@ -1,0 +1,118 @@
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Link, Navigate } from 'react-router-dom';
+import { api } from '../api.js';
+import type { Item, Thing } from '../api.js';
+import { matchesThing, WarrantyChip, warrantyOf } from '../components/Things.js';
+import { Avatar, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
+import type { IconName } from '../components/ui.js';
+import { t } from '../i18n/he.js';
+
+const thingLink = (x: Thing) => `/private/things#thing-${x.id}`;
+
+function ThingRow({ thing }: { thing: Thing }) {
+  return (
+    <li className={rowCls}>
+      <Link to={thingLink(thing)} className="-mx-2 flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 hover:bg-ground">
+        <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-tint text-accent-deep"><Icon name="box" /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{thing.name}{thing.model && <>{' '}<bdi className="font-normal text-muted">{thing.model}</bdi></>}</span>
+          <span className="block truncate text-[13px] text-muted">{[thing.store, thing.purchasedAt && fmtDate(thing.purchasedAt)].filter(Boolean).join(' · ')}</span>
+        </span>
+        {thing.space === 'business' && <span className="shrink-0 rounded-md bg-ground-deep px-1.5 py-0.5 text-xs font-medium">{t('things.fromBusiness')}</span>}
+        <WarrantyChip thing={thing} />
+      </Link>
+    </li>
+  );
+}
+
+function DocRow({ item }: { item: Item }) {
+  return (
+    <li className={rowCls}>
+      <Link to={`/items/${encodeURIComponent(item.id)}`} className="-mx-2 flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 hover:bg-ground">
+        <Avatar name={itemTitle(item)} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{itemTitle(item)}</span>
+          <span className="block truncate text-[13px] text-muted">{[item.fields?.category, fmtDate(item.fields?.issueDate ?? item.createdAt)].filter(Boolean).join(' · ')}</span>
+        </span>
+        <span className="num shrink-0 text-sm font-medium">{fmtMoney(item.fields?.total, item.fields?.currency)}</span>
+      </Link>
+    </li>
+  );
+}
+
+function Tile({ to, icon, n, label }: { to: string; icon: IconName; n?: ReactNode; label: string }) {
+  return (
+    <Link to={to} className="panel flex items-center gap-3 transition-transform hover:-translate-y-0.5">
+      <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-2xl bg-accent-tint text-accent-deep"><Icon name={icon} /></span>
+      {n === undefined ? <span className="font-semibold">{label}</span>
+        : <span><span className="display block text-2xl leading-none">{n}</span><span className="text-sm text-muted">{label}</span></span>}
+    </Link>
+  );
+}
+
+/**
+ * The private side's home: a place to find things, not a queue. Search first; then what needs a look
+ * (a warranty about to end), then the latest purchases and documents.
+ */
+export default function PrivateHome() {
+  const { settings } = useApp();
+  const things = useLoad(() => api.things());
+  const recent = useLoad(() => api.items({ space: 'private', filed: true, sort: 'date', dir: 'desc', limit: 5 }));
+  const [text, setText] = useState('');
+  const [q, setQ] = useState('');
+  useEffect(() => { const id = setTimeout(() => setQ(text.trim()), 250); return () => clearTimeout(id); }, [text]);
+  const searching = q.length >= 2;
+  const found = useLoad(async () => (searching ? api.items({ space: 'private', q, hideClosed: true, limit: 20 }) : null), [q, searching]);
+  if (!settings?.settings.privateSpace) return <Navigate to="/attention" replace />;
+
+  const all = things.data?.things ?? [];
+  const soon = all.filter((x) => warrantyOf(x).kind === 'soon');
+  const hits = searching ? all.filter((x) => matchesThing(x, q)) : [];
+  const docs = found.data?.items ?? [];
+
+  return (
+    <div className="space-y-4">
+      <PageTitle>{t('private.home.title')}</PageTitle>
+      <label className="relative block">
+        <Icon name="search" className="pointer-events-none absolute start-4 top-1/2 -translate-y-1/2 text-muted" />
+        <input type="search" className={`${inputCls} min-h-14 rounded-2xl ps-12 text-base shadow-soft sm:text-base`} placeholder={t('private.home.search')}
+          aria-label={t('common.search')} value={text} onChange={(e) => setText(e.target.value)} />
+      </label>
+      <ErrorText>{things.error ?? recent.error ?? found.error}</ErrorText>
+
+      {searching ? (
+        <>
+          <Card title={t('private.home.foundThings', { n: hits.length })}>
+            {hits.length === 0 ? <p className="py-3 text-sm text-muted">{t('private.home.noThings')}</p> : <ul>{hits.map((x) => <ThingRow key={x.id} thing={x} />)}</ul>}
+          </Card>
+          <Card title={t('private.home.foundDocs', { n: docs.length })}>
+            {found.loading && !found.data ? <Loading rows={2} /> : docs.length === 0 ? <p className="py-3 text-sm text-muted">{t('private.home.noDocs')}</p> : <ul>{docs.map((i) => <DocRow key={i.id} item={i} />)}</ul>}
+          </Card>
+        </>
+      ) : (
+        <>
+          {soon.length > 0 && (
+            <Card title={<span className="flex items-center gap-2"><Icon name="shield" className="text-warn-deep" />{t('private.home.soon')}</span>}>
+              <ul>{soon.map((x) => <ThingRow key={x.id} thing={x} />)}</ul>
+            </Card>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Tile to="/private/things" icon="box" n={things.data ? all.length : '·'} label={t('nav.things')} />
+            <Tile to="/private/docs" icon="list" label={t('nav.privateDocs')} />
+          </div>
+          <Card title={t('private.home.latestThings')} actions={all.length > 4 && <Link to="/private/things" className="text-sm font-semibold text-accent">{t('private.home.all')}</Link>}>
+            {things.loading && !things.data ? <Loading rows={2} /> : all.length === 0
+              ? <p className="py-3 text-sm text-muted">{t('things.empty')}</p>
+              : <ul>{all.slice(0, 4).map((x) => <ThingRow key={x.id} thing={x} />)}</ul>}
+          </Card>
+          <Card title={t('private.home.latestDocs')} actions={<Link to="/private/docs" className="text-sm font-semibold text-accent">{t('private.home.all')}</Link>}>
+            {recent.loading && !recent.data ? <Loading rows={2} /> : (recent.data?.items.length ?? 0) === 0
+              ? <p className="py-3 text-sm text-muted">{t('private.home.noRecent')}</p>
+              : <ul>{recent.data!.items.map((i) => <DocRow key={i.id} item={i} />)}</ul>}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

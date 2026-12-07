@@ -32,6 +32,10 @@ import { validateFields } from './core/validate.js';
 import { currentTenantId, getDb } from './db.js';
 import { detectMorningModes, fetchMorningClassifications, MorningDrafts, MorningLookup, type MorningClassification } from './destinations/morning.js';
 import { approveDraft, ApproveError, matchDrafts, type DraftsSource } from './core/drafts.js';
+import {
+  buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
+} from './core/accountant.js';
+import { addThing, addThingFromItem, listThings, removeThing, syncThings, thingOfItem, updateThing } from './core/things.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
 import { chooseStorage } from './destinations/storage.js';
 import { getSecret, secretStatus, SECRET_KEYS, setSecret } from './secrets.js';
@@ -161,7 +165,7 @@ const SettingsPatch = z.object({
   filenameTemplate: z.string().min(1),
   categories: z.array(z.object({
     name: z.string().min(1), sendToAccounting: z.boolean(), accountingClassification: z.string().optional(),
-    private: z.boolean().optional(),
+    private: z.boolean().optional(), things: z.boolean().optional(),
   }).strict()),
   ai: z.object({
     mode: z.enum(['anthropic', 'openai', 'gemini', 'ssh', 'none']),
@@ -187,7 +191,21 @@ const SettingsPatch = z.object({
   storageInbox: z.boolean(),
   privateSpace: z.boolean(),
   privateRoot: z.string().max(500),
+  accountant: z.object({
+    enabled: z.boolean(),
+    name: z.string().trim().max(100),
+    email: z.string().trim().max(200).regex(/^([^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+)?$/),
+    folder: z.string().trim().min(1).max(100).regex(/^[^/\\]+$/),
+    link: z.string().trim().max(500).regex(/^(https:\/\/[^\s]+)?$/),
+  }).strict(),
 }).partial().strict();
+
+const PeriodQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+}).strict().refine(isPeriod, 'bad period');
+/** Accountant packages being filled right now, by tenant and package id. */
+const packageJobs = new Map<string, Promise<void>>();
+export const packageJobsDone = async (): Promise<void> => { await Promise.all([...packageJobs.values()]); };
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown): RequestHandler =>
   (req, res, next) => { Promise.resolve().then(() => fn(req, res)).catch(next); };
@@ -290,7 +308,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const { text, ...rest } = item;
     res.json({
       ...rest, hasText: !!text?.trim(), events: eventsOf(item.id), emailMode: getEmail(item.messageId)?.mode ?? null,
-      aiUsage: itemUsage(item.id), email: emailOf(item.messageId),
+      aiUsage: itemUsage(item.id), email: emailOf(item.messageId), thing: thingOfItem(item.id),
     });
   }));
 
@@ -758,6 +776,98 @@ export function apiRouter(ctx: ApiContext): express.Router {
     // A run cut short by a restart left emails unread: restart it before ending the first run.
     if (getSettings().backfillError === BACKFILL_INTERRUPTED) throw new HttpError(409, 'backfill_interrupted');
     res.json({ dismissed: finishBackfill() });
+  }));
+
+  // ---------- my things ----------
+  const optText = (max: number) => z.string().trim().max(max).nullable().transform((v) => v || null);
+  const optDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable();
+  const ThingFields = z.object({
+    name: z.string().trim().min(1).max(200), model: optText(200), store: optText(200), purchasedAt: optDate,
+    price: z.number().min(0).max(1e9).nullable(), currency: z.string().trim().min(1).max(10).nullable(),
+    warrantyUntil: optDate, notes: optText(2000),
+  }).strict();
+  const thingId = (req: Request) => {
+    const id = Number(param(req, 'id'));
+    if (!Number.isInteger(id)) throw notFound('thing');
+    return id;
+  };
+  // Listing also picks up newly filed documents of the "things" categories.
+  r.get('/things', wrap((_req, res) => {
+    syncThings(getSettings(), clock());
+    res.json({ things: listThings() });
+  }));
+  // From a document ({ itemId }), or typed in with no document ({ name, ... }).
+  r.post('/things', wrap((req, res) => {
+    if (req.body && typeof req.body === 'object' && 'itemId' in req.body) {
+      const { itemId } = parse(z.object({ itemId: z.string().min(1).max(200) }).strict(), req.body);
+      const thing = addThingFromItem(itemId, getSettings(), clock());
+      if (!thing) throw notFound('item');
+      res.json(thing);
+      return;
+    }
+    const body = parse(ThingFields.partial().required({ name: true }), req.body);
+    res.json(addThing(body, clock()));
+  }));
+  r.put('/things/:id', wrap((req, res) => {
+    const thing = updateThing(thingId(req), parse(ThingFields.partial(), req.body), clock());
+    if (!thing) throw notFound('thing');
+    res.json(thing);
+  }));
+  r.delete('/things/:id', wrap((req, res) => {
+    if (!removeThing(thingId(req), clock())) throw notFound('thing');
+    res.json({ ok: true });
+  }));
+
+  // ---------- accountant packages ----------
+  const packageKey = (id: number) => `${jobKey()}:${id}`;
+  const packageOut = (id: number) => {
+    const p = getPackage(id, getSettings());
+    return p && { ...p, error: sanitizeError(p.error), running: packageJobs.has(packageKey(id)) };
+  };
+  /** Fills the package's cloud folder in the background; GET /accountant shows how far it got. */
+  const launchPackage = (id: number, deps: Deps) => {
+    const key = packageKey(id);
+    const job = buildPackage(id, deps)
+      .catch((e: unknown) => { console.error('accountant package failed:', e instanceof Error ? e.message : 'error'); })
+      .finally(() => { packageJobs.delete(key); });
+    packageJobs.set(key, job);
+  };
+  r.get('/accountant', wrap((_req, res) => {
+    const s = getSettings();
+    res.json({ presets: periodPresets(clock(), s.timezone), packages: listPackages(s).map((p) => packageOut(p.id)) });
+  }));
+  r.get('/accountant/preview', wrap((req, res) => {
+    res.json(previewPackage(parse(PeriodQuery, req.query), getSettings()));
+  }));
+  // Copies every PDF and writes the Excel: answers 202 at once and runs in the background.
+  r.post('/accountant/packages', wrap((req, res) => {
+    const period = parse(PeriodQuery, req.body);
+    const { deps } = live();
+    let id: number;
+    try {
+      id = createPackage(period, deps.settings, clock());
+    } catch (e) {
+      if (e instanceof EmptyPackageError) throw new HttpError(409, 'accountant_nothing_to_send');
+      throw e;
+    }
+    launchPackage(id, deps);
+    res.status(202).json(packageOut(id));
+  }));
+  r.post('/accountant/packages/:id/retry', wrap((req, res) => {
+    const id = Number(param(req, 'id'));
+    const p = Number.isInteger(id) ? getPackage(id, getSettings()) : null;
+    if (!p) throw new HttpError(404, 'not_found');
+    if (packageJobs.has(packageKey(id))) throw new HttpError(409, 'accountant_running');
+    if (p.status === 'ready') throw new HttpError(409, 'accountant_ready');
+    launchPackage(id, live().deps);
+    res.status(202).json(packageOut(id));
+  }));
+  // Forgets the package so its documents can be sent again; the folder in the cloud stays.
+  r.delete('/accountant/packages/:id', wrap((req, res) => {
+    const id = Number(param(req, 'id'));
+    if (packageJobs.has(packageKey(id))) throw new HttpError(409, 'accountant_running');
+    if (!Number.isInteger(id) || !deletePackage(id)) throw new HttpError(404, 'not_found');
+    res.json({ ok: true });
   }));
 
   // Wipes every document and email (a test run's leftovers) so the first import can run again. Gmail's done label

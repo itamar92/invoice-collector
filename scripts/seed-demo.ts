@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openDb } from '../server/db.js';
 import { setSecret } from '../server/secrets.js';
-import { updateSettings } from '../server/settings.js';
+import { getSettings, updateSettings, withPrivateCategories } from '../server/settings.js';
+import { IL_DEFAULTS, IL_PRIVATE_CATEGORIES } from '../server/defaults/il.js';
+import { syncThings, thingOfItem, updateThing } from '../server/core/things.js';
 import { createEmail, createItem, createPlaceholderItem, setItemFields, setItemVendor, transition, updateItem } from '../server/core/items.js';
 import { compileRecipe } from '../server/core/recipe.js';
 import { saveRecipe, setVendorCategory, setVendorStatus, upsertVendor } from '../server/core/recipeStore.js';
@@ -66,6 +68,10 @@ updateSettings({
   ai: { mode: 'none' },
   lastTickAt: daysAgo(0.01),
   lastTickError: 'Dropbox 503: synthetic demo outage',
+  // The private side is on, so the demo shows it: private categories, a private folder, things bought.
+  privateSpace: true,
+  privateRoot: '/בית',
+  categories: withPrivateCategories(structuredClone(IL_DEFAULTS.categories), IL_PRIVATE_CATEGORIES),
 });
 // Not real tokens: with no GOOGLE_/DROPBOX_ env set, the clients fail before any network call.
 setSecret('gmail_refresh', 'demo-not-a-real-token');
@@ -79,6 +85,7 @@ const VENDORS: { key: string; name: string; status: VendorStatus; category?: str
   { key: 'demo-newsletter', name: 'ניוזלטר לדוגמה', status: 'ignored', sender: 'news@demo-newsletter.example' },
   { key: 'demo-studio', name: 'אולפן לדוגמה', status: 'unreviewed', sender: 'pay@demo-studio.example' },
   { key: 'demo-print', name: 'דפוס לדוגמה', status: 'unreviewed', sender: 'print@demo-print.example' },
+  { key: 'demo-electric', name: 'חנות חשמל לדוגמה', status: 'personal', category: 'פרטי - מוצרי חשמל ואלקטרוניקה', sender: 'orders@demo-electric.example' },
 ];
 for (const v of VENDORS) {
   upsertVendor(v.key, v.name);
@@ -130,7 +137,7 @@ function seedItem(opts: {
   return id;
 }
 
-const [cell, hosting, clinic, newsletter, studio, print] = VENDORS;
+const [cell, hosting, clinic, newsletter, studio, print, electric] = VENDORS;
 seedItem({ vendor: cell, state: 'queued' });
 seedItem({ vendor: hosting, state: 'waiting_ai' });
 seedItem({ vendor: cell, state: 'needs_attention', reason: 'missing_total', total: null });
@@ -161,6 +168,21 @@ FILED.forEach(([vendor, total, category], i) => {
     storagePath: `/חשבוניות/${year}/${category ?? vendor.category}/demo-${i}.pdf`,
     over: { issueDate: `${year}-${month}-${String(3 + (i % 20)).padStart(2, '0')}`, ...(category ? { category } : {}), ...(i === 6 ? { category: null } : {}) },
   });
+});
+// Private purchases: they show up in "my things"; two get a model and a warranty, as the owner would fill them in.
+const BOUGHT: [string, number, number, string | null, number | null][] = [
+  ['מכונת כביסה 8 ק״ג', 2490, 700, 'WGA142X0', 2], ['מקרר 4 דלתות', 6890, 300, 'RF50A5202', 5], ['שואב אבק אלחוטי', 1290, 40, null, null],
+];
+const boughtIds = BOUGHT.map(([description, total, ago]) => seedItem({
+  vendor: electric, state: 'stored', total, storagePath: `/בית/${year}/מוצרי חשמל/demo-${total}.pdf`, over: { description, issueDate: dateAgo(ago) },
+}));
+syncThings(getSettings(), new Date());
+BOUGHT.forEach(([, , ago, model, years], i) => {
+  const thing = thingOfItem(boughtIds[i]!);
+  if (!thing || !model || !years) return;
+  const until = new Date(Date.now() - ago * 86_400_000);
+  until.setFullYear(until.getFullYear() + years);
+  updateThing(thing.id, { model, warrantyUntil: until.toISOString().slice(0, 10) }, new Date());
 });
 seedItem({ vendor: newsletter, state: 'ignored' });
 seedItem({ vendor: clinic, state: 'dismissed', total: 180 });

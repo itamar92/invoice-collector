@@ -5,7 +5,7 @@ import { storageConnected } from '../api.js';
 import type { Me, SettingsResponse } from '../api.js';
 import { AccountSection, UsersSection } from '../components/AccountSections.js';
 import {
-  AiSection, CategoriesSection, ConnectionsSection, GeneralSection, LabelSection, OwnBusinessSection, PrivateSection, ResetSection,
+  AccountantSection, AiSection, CategoriesSection, ConnectionsSection, GeneralSection, LabelSection, OwnBusinessSection, PrivateSection, ResetSection,
   SharedBotAddress, TelegramSection,
 } from '../components/SettingsSections.js';
 import { ButtonLink, Card, Dot, Icon, Notice, PageTitle, rowCls, useApp } from '../components/ui.js';
@@ -29,6 +29,7 @@ const GROUPS: Group[] = [
       { id: 'connections', key: 'settings.connections', body: () => <ConnectionsSection /> },
       { id: 'ai', key: 'settings.ai', body: () => <AiSection /> },
       { id: 'telegram', key: 'settings.telegram', body: () => <TelegramSection /> },
+      { id: 'accountant', key: 'settings.accountant', body: () => <AccountantSection /> },
     ],
     // Gmail and the cloud are required; Morning, AI and the bot are the owner's choice, so their absence is no warning.
     status: (s) => {

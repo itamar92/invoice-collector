@@ -3,7 +3,8 @@ import { currentTenantId, getDb } from './db.js';
 import { IL_DEFAULTS } from './defaults/il.js';
 
 /** `private`: a category for the owner's private papers; offered only for private documents, never sent to accounting. */
-export type Category = { name: string; sendToAccounting: boolean; accountingClassification?: string; private?: boolean };
+/** `things`: its documents are purchases to remember ("my things"); unset = the default for that name (isThingsCategory). */
+export type Category = { name: string; sendToAccounting: boolean; accountingClassification?: string; private?: boolean; things?: boolean };
 export type AiSettings = {
   mode: 'anthropic' | 'openai' | 'gemini' | 'ssh' | 'none';
   model?: string;
@@ -11,6 +12,12 @@ export type AiSettings = {
 };
 /** The one cloud the PDFs are filed to. Only one is connected at a time. */
 export type StorageProvider = 'dropbox' | 'gdrive';
+/**
+ * An accountant without an API: expenses are handed over as a package (an Excel summary and the PDFs) in a folder
+ * of the owner's cloud. `folder` is that folder's name under storageRoot; `link` is the link the owner made by
+ * sharing it with the accountant once (the app only quotes it in the message, it never shares anything itself).
+ */
+export type AccountantSettings = { enabled: boolean; name: string; email: string; folder: string; link: string };
 export type MorningSettings = { mode: 'api_fields' | 'api_file' | 'email' | null; inboxEmail?: string };
 
 export type Settings = {
@@ -75,6 +82,7 @@ export type Settings = {
   privateSpace: boolean;
   /** Base folder of the private documents; empty = they stay under storageRoot. */
   privateRoot: string;
+  accountant: AccountantSettings;
 };
 
 /**

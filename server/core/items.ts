@@ -44,7 +44,7 @@ export interface ItemFilter {
 }
 
 /** A document's date: its issue date when extracted, else when it arrived (same rule as the summary). */
-const DOC_DATE = `COALESCE(json_extract(fields_json, '$.issueDate'), created_at)`;
+export const DOC_DATE = `COALESCE(json_extract(fields_json, '$.issueDate'), created_at)`;
 /** A document's space: its own when the owner chose one, else private for a personal vendor, else business. */
 export const SPACE_SQL = `COALESCE(items.space, CASE WHEN (SELECT v.status FROM vendors v WHERE v.key = items.vendor_key) = 'personal'
   THEN 'private' ELSE 'business' END)`;

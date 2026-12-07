@@ -48,6 +48,22 @@ export const IL_PRIVATE_CATEGORIES = [
   'פרטי - אחר',
 ] as const;
 
+/**
+ * Categories whose documents are purchases worth remembering (equipment, appliances, furniture): they show up in
+ * "my things" by themselves. Only the default: a category's own `things` flag, once the owner sets it, decides.
+ */
+export const IL_THINGS_CATEGORIES: readonly string[] = [
+  'ציוד לעסק',
+  'רכוש קבוע - מחשבים וציוד מחשוב',
+  'רכוש קבוע - ציוד אלקטרוני',
+  'רכוש קבוע - רהיטים ואביזרים',
+  'רכוש קבוע -רכישה טלפון נייד',
+  'רכוש קבוע- כלי נגינה',
+  'פרטי - מוצרי חשמל ואלקטרוניקה',
+  'פרטי - בית וריהוט',
+];
+export const isThingsCategory = (c: { name: string; things?: boolean }): boolean => c.things ?? IL_THINGS_CATEGORIES.includes(c.name);
+
 export const IL_DEFAULTS: Settings = {
   locale: 'he',
   currency: 'ILS',
@@ -82,4 +98,5 @@ export const IL_DEFAULTS: Settings = {
   storageInbox: false,
   privateSpace: false,
   privateRoot: '',
+  accountant: { enabled: false, name: '', email: '', folder: 'לרואה חשבון', link: '' },
 };

@@ -233,6 +233,55 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense';
     `,
   },
+  {
+    // Packages of expenses handed to an accountant who has no API (server/core/accountant.ts): a folder in the
+    // cloud with an Excel summary and the PDFs. A document belongs to at most one package: that is "already sent".
+    version: 13,
+    sql: `
+      CREATE TABLE accountant_packages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        period_from TEXT NOT NULL,
+        period_to TEXT NOT NULL,
+        label TEXT NOT NULL,
+        folder TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('building', 'ready', 'failed')),
+        error TEXT,
+        summary_path TEXT,
+        finished_at TEXT
+      );
+      CREATE TABLE accountant_package_items (
+        package_id INTEGER NOT NULL REFERENCES accountant_packages (id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL UNIQUE REFERENCES items (id) ON DELETE CASCADE,
+        late INTEGER NOT NULL DEFAULT 0,
+        file_name TEXT,
+        PRIMARY KEY (package_id, item_id)
+      );
+    `,
+  },
+  {
+    // "My things": what the owner bought and may need to look up later (model, date, price, warranty). Usually made
+    // from a document (item_id), one per document; `hidden` keeps a removed one from being added again by itself.
+    version: 14,
+    sql: `
+      CREATE TABLE things (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT UNIQUE REFERENCES items (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        model TEXT,
+        store TEXT,
+        purchased_at TEXT,
+        price REAL,
+        currency TEXT,
+        warranty_until TEXT,
+        notes TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL CHECK (source IN ('auto', 'manual')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function migrate(db: Db, migrations = MIGRATIONS): void {
