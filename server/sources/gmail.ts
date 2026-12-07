@@ -7,8 +7,8 @@ import { createEmail, createItem, createPlaceholderItem, getEmail, getItem, isTe
 import { clearIngestFailure } from '../core/ingestFailures.js';
 import { knownVendorSenders } from '../core/recipeStore.js';
 import { ImageError, imageToPdf } from '../core/imagePdf.js';
-import { LinkError, downloadPdf, findInvoiceLinks } from './links.js';
-import type { DownloadOptions } from './links.js';
+import { LinkError, downloadPdf, findInvoiceLinks, listEmailLinks } from './links.js';
+import type { DownloadOptions, EmailLink } from './links.js';
 import { metaReceiptDocument, parseMetaReceipt } from './meta.js';
 import { kvish6Document, kvish6InvoiceId } from './kvish6.js';
 
@@ -519,6 +519,14 @@ export async function refetchItem(
     transition(itemId, 'dismissed', item.reason ?? undefined, 'refetched');
   })();
   return { found: pdfs.length, failure: pdfs.length ? null : failure ?? 'no_document', detail: failureDetail };
+}
+
+/** The web links in an item's email, read from Gmail again, for the owner to open or try one by hand. */
+export async function emailLinksOf(gmail: GmailSource, itemId: string): Promise<EmailLink[]> {
+  const item = getItem(itemId);
+  if (!item) throw new Error(`Unknown item: ${itemId}`);
+  const msg = await gmail.fetchMessage(item.messageId);
+  return listEmailLinks(msg.html, msg.text);
 }
 
 const linkHost = (url: string) => { try { return new URL(url).hostname; } catch { return 'link'; } };

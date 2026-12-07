@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../db.js';
 import { ImageError, imageToPdf, isJpeg, isPng } from '../core/imagePdf.js';
-import { UPLOAD_PREFIX, createEmail, createItem, getItem } from '../core/items.js';
+import { UPLOAD_PREFIX, createEmail, createItem, getItem, getItemPdf, transition } from '../core/items.js';
 import type { Item } from '../core/items.js';
 import { processItem } from '../core/pipeline.js';
 import type { Deps } from '../core/types.js';
@@ -71,4 +71,29 @@ export async function runUpload(id: string, deps: Deps | null): Promise<Item> {
     if (getItem(id)?.provenance === 'ai') updateSettings({ lastAiSuccessAt: deps.now().toISOString() });
   }
   return getItem(id)!;
+}
+
+/** attachToItem: the item is not one waiting for its document. */
+export class NotAttachableError extends Error {
+  constructor() { super('item_not_attachable'); this.name = 'NotAttachableError'; }
+}
+
+/**
+ * The document of an email the collector could not get on its own (its link opened a web page, or none was
+ * found): the owner hands it in, downloaded by hand or from a link they picked. It becomes a queued item of the
+ * same email, so it is filed and named like an emailed one, and the placeholder is dismissed. `source` goes on
+ * the new item's history ('link:<host>' or 'file').
+ */
+export function attachToItem(
+  itemId: string, name: string | null | undefined, data: Buffer, source: string,
+): { id: string; duplicateOf?: string } {
+  const item = getItem(itemId);
+  if (!item) throw new Error(`Unknown item: ${itemId}`);
+  if (item.state !== 'needs_attention' || getItemPdf(itemId)) throw new NotAttachableError();
+  const pdf = toPdf(data);
+  return getDb().transaction(() => {
+    const created = createItem(item.messageId, cleanName(name, 'document'), pdf, `attached_by_owner:${source}`.slice(0, 200));
+    transition(itemId, 'dismissed', item.reason ?? undefined, `document_attached:${created.duplicateOf ?? created.id}`);
+    return created;
+  })();
 }

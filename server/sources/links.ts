@@ -87,6 +87,40 @@ export function findInvoiceLinks(html: string, text: string): string[] {
   return [...known, ...found].slice(0, MAX_LINKS);
 }
 
+export interface EmailLink {
+  url: string;
+  /** The anchor's visible text ('' for a bare URL in the plain-text part). */
+  text: string;
+  /** One of the links the collector tries on its own (findInvoiceLinks). */
+  tried: boolean;
+}
+const MAX_EMAIL_LINKS = 15;
+const NOISE = /^(mailto|tel):|\.(png|jpe?g|gif|svg|webp|css|js)(\?|$)|facebook\.com|instagram\.com|twitter\.com|x\.com\/|linkedin\.com|youtube\.com|whatsapp|wa\.me|apps\.apple\.com|play\.google\.com/i;
+
+/**
+ * Every web link in the email the owner may want to open by hand when the collector could not get the PDF: the
+ * ones it tried first, then the rest (no unsubscribe/privacy, social or image links). Deduped, max 15.
+ */
+export function listEmailLinks(html: string, text: string): EmailLink[] {
+  const tried = findInvoiceLinks(html, text);
+  const out: EmailLink[] = [];
+  const add = (raw: string, anchor: string) => {
+    const url = decodeEntities(raw.trim()).replace(/[)\].,;>]+$/, '');
+    if (!/^https?:\/\//i.test(url) || NOISE.test(url) || DROP.test(url) || DROP.test(anchor)) return;
+    const label = decodeEntities(anchor).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const seen = out.find((l) => l.url === url);
+    if (seen) { if (!seen.text && label) seen.text = label; return; }
+    out.push({ url, text: label, tried: tried.includes(url) });
+  };
+  const re = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of html.matchAll(re)) add(m[1] ?? m[2] ?? '', m[3].replace(/<[^>]*>/g, ' '));
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) add(m[0], '');
+  // The tried ones first, in the order they were tried.
+  out.sort((a, b) => (a.tried === b.tried ? 0 : a.tried ? -1 : 1)
+    || (a.tried ? tried.indexOf(a.url) - tried.indexOf(b.url) : 0));
+  return out.slice(0, MAX_EMAIL_LINKS);
+}
+
 function v4Blocked(a: number[]): boolean {
   const [x, y] = a;
   return (

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck } from '../api.js';
+import type { EmailLink, ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck } from '../api.js';
 import { RecipeCheckView } from '../components/RecipeCheck.js';
+import { prepare } from '../components/UploadReceipt.js';
 import {
   AiThinking, Button, Card, ErrorText, Field, fmtDateTime, hintCls, Icon, inputCls, itemTitle, Loading, Notice, reasonLabel, rowCls,
   setFlash, StateBadge, stateLabel, usageText, useAction, useApp, useLoad,
@@ -180,6 +181,15 @@ export default function ItemDetail() {
       </div>
       {item.reason && item.state === 'needs_attention' && <ErrorText>{t('common.reason')}: {reasonLabel(item.reason)}</ErrorText>}
       <SourceEmail item={item} />
+      {/* No document yet: getting it is the job here, so it comes before the (empty) fields. */}
+      {item.state === 'needs_attention' && !item.hasPdf && item.email && (
+        <Card title={t('item.getDoc.title')}>
+          <GetDocument itemId={item.id} onDone={async (r) => {
+            await refreshSummary();
+            navigate(`/items/${r.id}`, { replace: true, state: { uploaded: r.duplicate ? 'duplicate' : 'new' } });
+          }} />
+        </Card>
+      )}
       {uploaded && !msg && !(uploaded === 'new' && item.state === 'needs_attention') && <Notice tone={uploaded === 'new' ? 'ok' : 'warn'}>{t(`upload.${uploaded}`)}</Notice>}
       {msg && <Notice tone="ok">{msg}</Notice>}
       {madeFromEmail && <Notice tone="warn">{t('item.madeFromEmail')}</Notice>}
@@ -411,6 +421,87 @@ function RecipeFromFix({ canSave, dirty, disabled, saveFirst, onRecipeSaved }: {
             )}
         </div>
       )}
+      <ErrorText>{act.error}</ErrorText>
+    </div>
+  );
+}
+
+/**
+ * The collector could not get this email's document (its link opened the vendor's web page, a payment page or a
+ * login, or no link was found). The owner gets it by hand: open a link from the email, then upload the file they
+ * downloaded, or paste the PDF's own address; or let the collector try another link from the email.
+ */
+function GetDocument({ itemId, onDone }: { itemId: string; onDone: (r: { id: string; duplicate: boolean }) => Promise<void> }) {
+  const links = useLoad(() => api.emailLinks(itemId), [itemId]);
+  const [url, setUrl] = useState('');
+  const act = useAction();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const fromLink = (u: string, key: string) => act.run(async () => onDone(await api.fromLink(itemId, u.trim())), key);
+  const upload = (f: File) => act.run(async () => onDone(await api.attach(itemId, await prepare(f), f.name)), 'upload');
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div>
+        <p className="text-muted">{t('item.getDoc.intro')}</p>
+        <ol className="mt-1.5 list-decimal space-y-0.5 ps-5 text-xs text-muted">
+          <li>{t('item.getDoc.step1')}</li>
+          <li>{t('item.getDoc.step2')}</li>
+          <li>{t('item.getDoc.step3')}</li>
+        </ol>
+      </div>
+
+      <section>
+        <h3 className="mb-1 text-xs font-semibold text-muted">{t('item.getDoc.links')}</h3>
+        {links.loading && !links.data ? <Loading rows={2} />
+          : links.error ? <ErrorText>{links.error}</ErrorText>
+            : links.data!.links.length === 0 ? <p className="text-xs text-muted">{t('item.getDoc.noLinks')}</p>
+              : (
+                <ul>
+                  {links.data!.links.map((l: EmailLink, i) => (
+                    <li key={l.url} className={`flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 ${rowCls}`}>
+                      <div className="min-w-0 flex-1">
+                        {l.text && <div className="truncate font-semibold"><bdi>{l.text}</bdi></div>}
+                        <div className="truncate text-xs text-muted" title={l.url}>
+                          <bdi className="ltr font-mono">{l.url.replace(/^https?:\/\//, '')}</bdi>
+                        </div>
+                      </div>
+                      {l.tried && <span className="rounded-full bg-ground px-2 py-0.5 text-[11px] text-muted">{t('item.getDoc.tried')}</span>}
+                      <a href={l.url} target="_blank" rel="noreferrer noopener"
+                        className="inline-flex min-h-9 items-center gap-1 font-semibold text-accent underline">
+                        {t('item.getDoc.open')}<Icon name="out" className="size-4" />
+                      </a>
+                      {!l.tried && (
+                        <Button variant="ghost" loading={act.is(`link-${i}`)} disabled={act.busy} onClick={() => fromLink(l.url, `link-${i}`)}>
+                          {t('item.getDoc.tryLink')}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+      </section>
+
+      <section className="space-y-2">
+        <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f); }} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button loading={act.is('upload')} disabled={act.busy} onClick={() => fileRef.current?.click()}>
+            <Icon name="share" />{t('item.getDoc.upload')}
+          </Button>
+          <span className={hintCls}>{t('item.getDoc.uploadHint')}</span>
+        </div>
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (url.trim()) void fromLink(url, 'paste'); }}>
+          <label className="min-w-0 flex-1">
+            <span className="sr-only">{t('item.getDoc.paste')}</span>
+            <input type="url" inputMode="url" dir="ltr" className={`${inputCls} ltr`} value={url} disabled={act.busy}
+              placeholder={t('item.getDoc.pastePlaceholder')} aria-label={t('item.getDoc.paste')} onChange={(e) => setUrl(e.target.value)} />
+          </label>
+          <Button type="submit" variant="secondary" loading={act.is('paste')} disabled={act.busy || !url.trim()}>{t('item.getDoc.download')}</Button>
+        </form>
+      </section>
+
+      {act.busy && <AiThinking title={t('item.getDoc.busy')} hint={t('upload.busyHint')} />}
       <ErrorText>{act.error}</ErrorText>
     </div>
   );

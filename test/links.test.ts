@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findInvoiceLinks, downloadPdf, LinkError } from '../server/sources/links.js';
+import { findInvoiceLinks, downloadPdf, LinkError, listEmailLinks } from '../server/sources/links.js';
 
 const pub = async () => [{ address: '93.184.216.34', family: 4 }];
 const code = (c: string) => (e: unknown) => e instanceof LinkError && e.code === c;
@@ -159,4 +159,21 @@ test('downloadPdf: a page link to a private address is still blocked', async () 
 test('downloadPdf accepts a PDF with a short preamble', async () => {
   const b = await downloadPdf('https://a.example/x', { resolve: pub, fetchImpl: (async () => resp('\r\n%PDF-1.4 y')) as typeof fetch });
   assert.equal(b.toString(), '%PDF-1.4 y');
+});
+
+test('listEmailLinks: the tried links first, then the rest; no unsubscribe, social, image or mailto links', () => {
+  const html = `
+    <a href="https://mast.co.il/94/payment/QR_TAG/26012783/302236799">לתשלום</a>
+    <a href="https://mast.co.il/bill-viewer/qhzy%2f%2bERrs%3d%3d"><span>לצפייה</span> בחשבון</a>
+    <a href="https://mast.co.il/bill-viewer/qhzy%2f%2bERrs%3d%3d">again</a>
+    <a href="https://www.facebook.com/mast">fb</a>
+    <a href="https://mast.co.il/logo.png">logo</a>
+    <a href="mailto:x@mast.co.il">mail</a>
+    <a href="https://mast.co.il/unsubscribe">הסרה</a>`;
+  const links = listEmailLinks(html, 'see https://mast.co.il/help.');
+  assert.deepEqual(links.map((l) => [l.url, l.text, l.tried]), [
+    ['https://mast.co.il/bill-viewer/qhzy%2f%2bERrs%3d%3d', 'לצפייה בחשבון', true],
+    ['https://mast.co.il/94/payment/QR_TAG/26012783/302236799', 'לתשלום', false],
+    ['https://mast.co.il/help', '', false],
+  ]);
 });

@@ -545,6 +545,46 @@ test('retry of an item with no PDF reads its email again (also one an old retry 
   assert.equal((await off.call('POST', `/api/items/${createPlaceholderItem('m-np2', 'no_document')}/retry`)).status, 503);
 });
 
+test('an item whose link gave no PDF: list the email links, attach a file, or download from a picked link', async () => {
+  createEmail({ messageId: 'm-gd', threadId: 't', sender: 's@x.com', subject: 's', receivedAt: '2026-06-01T00:00:00Z', mode: 'ongoing' });
+  const id = createPlaceholderItem('m-gd', 'link_not_pdf', null, 'x.co.il - not a PDF');
+  const mail = {
+    fetchMessage: async (mid: string) => ({ id: mid, threadId: 't', sender: 's@x.com', subject: 's', receivedAt: '2026-06-01T00:00:00Z',
+      pdfs: [], html: '<a href="https://x.co.il/bill-viewer/1">לצפייה בחשבונית</a> <a href="https://x.co.il/pay/2">לתשלום</a>', text: '' }),
+  } as unknown as GmailSource;
+  const { base, call } = await boot({ getDeps: () => ({ deps: deps(), gmail: mail }) });
+
+  const links = (await (await call('GET', `/api/items/${id}/links`)).json()) as any;
+  assert.deepEqual(links.links.map((l: any) => [l.url, l.tried]), [['https://x.co.il/bill-viewer/1', true], ['https://x.co.il/pay/2', false]]);
+
+  // A link to an internal address is refused like an emailed one, and the item stays as it was.
+  const blocked = await call('POST', `/api/items/${id}/from-link`, { url: 'http://127.0.0.1/doc.pdf' });
+  assert.equal(blocked.status, 422);
+  assert.equal(((await blocked.json()) as any).error, 'link_blocked');
+  assert.equal((await call('POST', `/api/items/${id}/from-link`, { url: 'not a url' })).status, 400);
+  assert.equal(getItem(id)!.state, 'needs_attention');
+
+  const cookie = (await fetch(`${base}/api/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: TEST_EMAIL, password: 'correct horse' }),
+  })).headers.get('set-cookie')!.split(';')[0];
+  const attach = (itemId: string, body: Buffer) => fetch(`${base}/api/items/${itemId}/attach?name=bill.pdf`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/pdf' }, body,
+  });
+  assert.equal((await attach(id, Buffer.from('hello'))).status, 400); // not a PDF or image
+  const r = await attach(id, Buffer.from('%PDF-1.4 downloaded by hand'));
+  assert.equal(r.status, 201);
+  const made = (await r.json()) as any;
+  assert.equal(made.duplicate, false);
+  const doc = getItem(made.id)!;
+  assert.equal(doc.messageId, 'm-gd');
+  assert.equal(doc.attachmentName, 'bill.pdf');
+  assert.equal(getItem(id)!.state, 'dismissed');
+  // The placeholder is done; the new document itself has a PDF, so neither takes another one.
+  assert.equal((await attach(id, Buffer.from('%PDF-1.4 again'))).status, 409);
+  assert.equal((await attach(made.id, Buffer.from('%PDF-1.4 again'))).status, 409);
+  assert.equal((await call('GET', `/api/items/${made.id}/links`)).status, 409);
+});
+
 test('retry resets attempts and nextAttemptAt; storage_error -> ready, accounting_error -> stored', async () => {
   const a = item('needs_attention', FIELDS, 'r1');
   transition(a, 'needs_attention', 'storage_error');
