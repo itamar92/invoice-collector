@@ -236,7 +236,9 @@ export const api = {
     send<{ item: Item; valid: boolean; problems: Reason[] }>('PUT', `/api/items/${enc(id)}/fields`, patch),
   retry: (id: string) => send<Item & { refetched?: number }>('POST', `/api/items/${enc(id)}/retry`),
   /** The web links in an item's email, for one whose document the collector could not get. */
-  emailLinks: (id: string) => get<{ links: EmailLink[] }>(`/api/items/${enc(id)}/links`),
+  emailLinks: (id: string) => get<{ links: EmailLink[]; canRender: boolean }>(`/api/items/${enc(id)}/links`),
+  /** A document handed in for an email is not the right one: dismiss it, the email's item waits again. */
+  detach: (id: string) => send<{ id: string }>('POST', `/api/items/${enc(id)}/detach`),
   /** Downloads the document from a link the owner picked; the new item is read right away. */
   fromLink: (id: string, url: string) =>
     send<{ id: string; duplicate: boolean }>('POST', `/api/items/${enc(id)}/from-link`, { url }),

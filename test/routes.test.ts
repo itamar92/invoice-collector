@@ -583,6 +583,17 @@ test('an item whose link gave no PDF: list the email links, attach a file, or do
   assert.equal((await attach(id, Buffer.from('%PDF-1.4 again'))).status, 409);
   assert.equal((await attach(made.id, Buffer.from('%PDF-1.4 again'))).status, 409);
   assert.equal((await call('GET', `/api/items/${made.id}/links`)).status, 409);
+
+  // "Not the document": the attached one is dismissed and the email's item waits for its document again.
+  const back = await call('POST', `/api/items/${made.id}/detach`);
+  assert.equal(back.status, 200);
+  assert.equal(((await back.json()) as any).id, id);
+  assert.equal(getItem(made.id)!.state, 'dismissed');
+  assert.equal(getItem(id)!.state, 'needs_attention');
+  assert.equal(getItem(id)!.reason, 'link_not_pdf');
+  assert.equal((await call('POST', `/api/items/${made.id}/detach`)).status, 409);
+  assert.equal((await call('POST', `/api/items/${id}/detach`)).status, 409); // never attached
+  assert.equal((await attach(id, Buffer.from('%PDF-1.4 the right one'))).status, 201);
 });
 
 test('retry resets attempts and nextAttemptAt; storage_error -> ready, accounting_error -> stored', async () => {

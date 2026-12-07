@@ -178,12 +178,14 @@ export interface DownloadOptions {
   timeoutMs?: number;
   /** Extra request headers (e.g. a login cookie), sent only while the URL's host matches `hosts`. */
   headersFor?: { hosts: RegExp; headers: Record<string, string> };
+  /** Opens a link in a headless browser (browser.ts), when the link leads to a page. Absent: no browser step. */
+  render?: (url: string, opts?: { resolve?: DownloadOptions['resolve']; pdfOnly?: boolean }) => Promise<{ pdf: Buffer; kind: 'pdf' | 'page' }>;
 }
 
-const defaultResolve = (host: string) => lookup(host, { all: true });
+export const defaultResolve = (host: string) => lookup(host, { all: true });
 const MAX_REDIRECTS = 6;
 
-async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolve']>): Promise<void> {
+export async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolve']>): Promise<void> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new LinkError('link_blocked', `scheme not allowed: ${url.protocol}`);
   }
@@ -202,7 +204,7 @@ async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolv
   if (addrs.some((a) => isBlockedAddress(a.address))) throw new LinkError('link_blocked', 'host resolves to a blocked address');
 }
 
-const BROWSER_HEADERS: Record<string, string> = {
+export const BROWSER_HEADERS: Record<string, string> = {
   // Some vendor sites (behind Cloudflare and the like) refuse a bare server fetch; look like a browser.
   'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   accept: 'application/pdf,text/html;q=0.9,*/*;q=0.8',
@@ -213,7 +215,7 @@ const MAX_PAGE_DEPTH = 2;
 const MAX_PAGE_CANDIDATES = 4;
 
 /** The PDF inside a body: `%PDF-` within the first 1024 bytes (some servers send a short preamble). */
-function pdfFrom(buf: Buffer): Buffer | null {
+export function pdfFrom(buf: Buffer): Buffer | null {
   const at = buf.subarray(0, 1024).indexOf('%PDF-', 0, 'latin1');
   return at < 0 ? null : at === 0 ? buf : buf.subarray(at);
 }

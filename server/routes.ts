@@ -44,6 +44,7 @@ import type { Settings } from './settings.js';
 import type { GmailSource } from './sources/gmail.js';
 import { emailLinksOf, refetchItem } from './sources/gmail.js';
 import { downloadPdf, LinkError } from './sources/links.js';
+import { browserAvailable, BrowserUnavailableError, renderPage } from './sources/browser.js';
 import { relayClient, relayConfig, RelayError, type RelayClient } from './sources/relayClient.js';
 import { telegramBotInfo } from './sources/telegram.js';
 import { attachToItem, createUpload, MAX_UPLOAD_BYTES, NotAttachableError, runUpload, UploadError } from './sources/upload.js';
@@ -437,24 +438,54 @@ export function apiRouter(ctx: ApiContext): express.Router {
   r.get('/items/:id/links', wrap(async (req, res) => {
     const item = waitingForDocument(req);
     const { gmail } = live();
-    try { res.json({ links: await emailLinksOf(gmail, item.id) }); } catch {
+    try { res.json({ links: await emailLinksOf(gmail, item.id), canRender: browserAvailable() }); } catch {
       throw new HttpError(502, 'gmail_unavailable');
     }
   }));
 
-  // A link the owner picked (from the email, or the PDF's own address copied from the vendor's site).
+  // A link the owner picked (from the email, or the PDF's own address copied from the vendor's site). Downloaded
+  // as a file first; a link that opens a web page is then opened in the headless browser, which takes the PDF the
+  // page loads or, with none, saves the page itself as a PDF (marked on the item, so the owner checks it).
   r.post('/items/:id/from-link', wrap(async (req, res) => {
     const item = waitingForDocument(req);
     const { url } = parse(z.object({ url: z.string().trim().url().max(2000) }), req.body);
-    let pdf: Buffer;
-    try { pdf = await downloadPdf(url); } catch (e) {
-      const code = e instanceof LinkError ? e.code : 'link_failed';
-      res.status(422).json({ error: code, detail: sanitizeError(e instanceof Error ? e.message : String(e)) });
-      return;
-    }
     let host = 'link';
     try { host = new URL(url).hostname; } catch { /* checked by zod */ }
-    res.status(201).json(await attachAndRun(item.id, `${host}.pdf`, pdf, `link:${host}`));
+    const failed = (e: unknown) => res.status(422).json({
+      error: e instanceof LinkError ? e.code : 'link_failed', detail: sanitizeError(e instanceof Error ? e.message : String(e)),
+    });
+    let pdf: Buffer;
+    let source = `link:${host}`;
+    try { pdf = await downloadPdf(url); } catch (e) {
+      const pageLink = e instanceof LinkError && (e.code === 'link_not_pdf' || e.code === 'link_failed');
+      if (!pageLink || !browserAvailable()) { failed(e); return; }
+      try {
+        const r = await renderPage(url);
+        pdf = r.pdf;
+        source = r.kind === 'page' ? `page:${host}` : `browser:${host}`;
+      } catch (e2) {
+        if (e2 instanceof BrowserUnavailableError) { failed(e); return; }
+        failed(e2); return;
+      }
+    }
+    res.status(201).json(await attachAndRun(item.id, `${host}.pdf`, pdf, source));
+  }));
+
+  // The owner looked at a document they handed in for an email (a saved web page, say) and it is not the
+  // document: it is dismissed and the email's item goes back to waiting for its document.
+  r.post('/items/:id/detach', wrap((req, res) => {
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    const from = eventsOf(item.id).map((e) => /^attached_by_owner:[^;]*;from:(.+)$/.exec(e.note ?? '')?.[1]).find(Boolean);
+    const placeholder = from ? getItem(from) : null;
+    if (!placeholder || item.storagePath || item.accountingRef || isTerminal(item.state) || placeholder.state !== 'dismissed') {
+      throw new HttpError(409, 'item_not_detachable');
+    }
+    getDb().transaction(() => {
+      transition(item.id, 'dismissed', undefined, 'not_the_document');
+      transition(placeholder.id, 'needs_attention', placeholder.reason ?? 'no_document', 'document_detached');
+    })();
+    res.json({ id: placeholder.id });
   }));
 
   // A file the owner downloaded from the vendor's site by hand (PDF, or a JPEG/PNG screenshot), as the raw body.

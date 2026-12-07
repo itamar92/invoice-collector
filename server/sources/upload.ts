@@ -92,7 +92,7 @@ export function attachToItem(
   if (item.state !== 'needs_attention' || getItemPdf(itemId)) throw new NotAttachableError();
   const pdf = toPdf(data);
   return getDb().transaction(() => {
-    const created = createItem(item.messageId, cleanName(name, 'document'), pdf, `attached_by_owner:${source}`.slice(0, 200));
+    const created = createItem(item.messageId, cleanName(name, 'document'), pdf, `attached_by_owner:${source.slice(0, 120)};from:${itemId}`);
     transition(itemId, 'dismissed', item.reason ?? undefined, `document_attached:${created.duplicateOf ?? created.id}`);
     return created;
   })();

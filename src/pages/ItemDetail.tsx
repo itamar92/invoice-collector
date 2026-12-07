@@ -133,6 +133,17 @@ export default function ItemDetail() {
   const madeFromEmail = item.events.some((e) => (e.note ?? '').startsWith('made_from_email:'));
   // Built from the vendor's own invoice data because its PDF needs a login (Kvish 6).
   const madeFromVendorData = item.events.some((e) => (e.note ?? '') === 'made_from_vendor_data:kvish6');
+  // Handed in by the owner for an email whose link gave no PDF; 'page' when it is the vendor's page printed as a PDF.
+  const attached = item.events.map((e) => /^attached_by_owner:([a-z]+):?[^;]*;from:(.+)$/.exec(e.note ?? '')).find(Boolean) ?? null;
+  const canDetach = !!attached && !item.storagePath && !item.accountingRef && !['done', 'ignored', 'dismissed'].includes(item.state);
+  const detach = () => {
+    if (!window.confirm(t('item.detachConfirm'))) return;
+    void act.run(async () => {
+      const r = await api.detach(item.id);
+      await refreshSummary();
+      navigate(`/items/${r.id}`, { replace: true });
+    }, 'detach');
+  };
   const keepReceipt = () => act.run(async () => {
     await api.keepReceipt(item.id);
     await leave(t('item.receiptKeptNamed', { name: itemTitle(item) }));
@@ -194,6 +205,12 @@ export default function ItemDetail() {
       {msg && <Notice tone="ok">{msg}</Notice>}
       {madeFromEmail && <Notice tone="warn">{t('item.madeFromEmail')}</Notice>}
       {madeFromVendorData && <Notice tone="warn">{t('item.madeFromKvish6')}</Notice>}
+      {attached && (
+        <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl px-3 py-2 text-sm ${attached[1] === 'page' ? 'bg-warn-tint' : 'bg-info-tint'}`}>
+          <span className="min-w-0 flex-1">{t(attached[1] === 'page' ? 'item.fromPage' : 'item.attachedByOwner')}</span>
+          {canDetach && <Button variant="ghost" loading={act.is('detach')} disabled={act.busy} onClick={detach}>{t('item.detach')}</Button>}
+        </div>
+      )}
       {invoiceOf && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-info-tint px-3 py-2 text-sm">
           <span>{t('item.receiptSetAside')}</span>
@@ -471,7 +488,7 @@ function GetDocument({ itemId, onDone }: { itemId: string; onDone: (r: { id: str
                         className="inline-flex min-h-9 items-center gap-1 font-semibold text-accent underline">
                         {t('item.getDoc.open')}<Icon name="out" className="size-4" />
                       </a>
-                      {!l.tried && (
+                      {(!l.tried || links.data!.canRender) && (
                         <Button variant="ghost" loading={act.is(`link-${i}`)} disabled={act.busy} onClick={() => fromLink(l.url, `link-${i}`)}>
                           {t('item.getDoc.tryLink')}
                         </Button>
@@ -481,6 +498,8 @@ function GetDocument({ itemId, onDone }: { itemId: string; onDone: (r: { id: str
                 </ul>
               )}
       </section>
+
+      {links.data?.canRender && <p className={hintCls}>{t('item.getDoc.browserHint')}</p>}
 
       <section className="space-y-2">
         <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden
@@ -501,7 +520,7 @@ function GetDocument({ itemId, onDone }: { itemId: string; onDone: (r: { id: str
         </form>
       </section>
 
-      {act.busy && <AiThinking title={t('item.getDoc.busy')} hint={t('upload.busyHint')} />}
+      {act.busy && <AiThinking title={t('item.getDoc.busy')} hint={t(act.is('upload') ? 'upload.busyHint' : 'item.getDoc.busyHint')} />}
       <ErrorText>{act.error}</ErrorText>
     </div>
   );

@@ -10,6 +10,8 @@ import { ImageError, imageToPdf } from '../core/imagePdf.js';
 import { LinkError, downloadPdf, findInvoiceLinks, listEmailLinks } from './links.js';
 import type { DownloadOptions, EmailLink } from './links.js';
 import { metaReceiptDocument, parseMetaReceipt } from './meta.js';
+import { browserAvailable, renderPage } from './browser.js';
+import type { RenderFn } from './browser.js';
 import { kvish6Document, kvish6InvoiceId } from './kvish6.js';
 
 /**
@@ -445,12 +447,28 @@ async function findDocuments(msg: GmailMessage, downloadOpts?: DownloadOptions):
     } else if (kvish6) {
       try { pdfs.push(await kvish6Document(kvish6, downloadOpts)); } catch (e) { fail(e, 'service.kvish6.co.il'); }
     } else {
-      for (const url of findInvoiceLinks(msg.html, msg.text)) {
+      const links = findInvoiceLinks(msg.html, msg.text);
+      for (const url of links) {
         try {
           pdfs.push({ name: 'link.pdf', data: await downloadPdf(url, downloadOpts) });
           break; // R20: the first successful PDF wins
         } catch (e) {
           fail(e, linkHost(url));
+        }
+      }
+      // The link opened a web page: a bill viewer often loads the PDF with JavaScript, which only a browser runs.
+      // Only a PDF the page loads counts here; printing the page itself is the owner's call (item page).
+      const render: RenderFn | null = downloadOpts ? downloadOpts.render ?? null : browserAvailable() ? renderPage : null;
+      if (pdfs.length === 0 && failure === 'link_not_pdf' && render) {
+        for (const url of links.slice(0, 2)) {
+          try {
+            const r = await render(url, { resolve: downloadOpts?.resolve, pdfOnly: true });
+            pdfs.push({ name: 'link.pdf', data: r.pdf, note: `found_by_browser:${linkHost(url)}` });
+            failure = null;
+            break;
+          } catch (e) {
+            if (!(e instanceof LinkError)) failureDetail = `${failureDetail ?? ''}; browser: ${(e as Error).message}`.slice(0, 400);
+          }
         }
       }
     }
