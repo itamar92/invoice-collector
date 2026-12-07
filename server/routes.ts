@@ -42,10 +42,12 @@ import type { SecretKey } from './secrets.js';
 import { getSettings, updateSettings } from './settings.js';
 import type { Settings } from './settings.js';
 import type { GmailSource } from './sources/gmail.js';
-import { refetchItem } from './sources/gmail.js';
+import { emailLinksOf, refetchItem } from './sources/gmail.js';
+import { downloadPdf, LinkError } from './sources/links.js';
+import { browserAvailable, BrowserUnavailableError, renderPage } from './sources/browser.js';
 import { relayClient, relayConfig, RelayError, type RelayClient } from './sources/relayClient.js';
 import { telegramBotInfo } from './sources/telegram.js';
-import { createUpload, MAX_UPLOAD_BYTES, runUpload, UploadError } from './sources/upload.js';
+import { attachToItem, createUpload, MAX_UPLOAD_BYTES, NotAttachableError, runUpload, UploadError } from './sources/upload.js';
 
 export { sanitizeError };
 
@@ -405,6 +407,93 @@ export function apiRouter(ctx: ApiContext): express.Router {
       transition(item.id, to, undefined, 'manual_retry');
     })(); // the worker picks it up on its next tick
     res.json(getItem(item.id));
+  }));
+
+  // ---- An email whose document the collector could not get (its link opened a web page, or none was found) ----
+  /** The placeholder item the owner is fixing; 409 unless it is still waiting for its document. */
+  const waitingForDocument = (req: express.Request) => {
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    if (item.state !== 'needs_attention' || getItemPdf(item.id) || isUploadId(item.messageId)) {
+      throw new HttpError(409, 'item_not_attachable');
+    }
+    return item;
+  };
+  /** Files the handed-in document under the item's email and reads it right away, like an upload. */
+  const attachAndRun = async (itemId: string, name: string | null | undefined, data: Buffer, source: string) => {
+    let created: { id: string; duplicateOf?: string };
+    try { created = attachToItem(itemId, name, data, source); } catch (e) {
+      if (e instanceof UploadError) throw new HttpError(e.code === 'too_large' ? 413 : 400, e.code);
+      if (e instanceof NotAttachableError) throw new HttpError(409, 'item_not_attachable');
+      throw e;
+    }
+    if (created.duplicateOf) return { id: created.duplicateOf, duplicate: true };
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected yet: stays queued for the worker */ }
+    await runUpload(created.id, deps);
+    return { id: created.id, duplicate: false };
+  };
+
+  // The web links in the item's email, so the owner can open the vendor's page or try another link.
+  r.get('/items/:id/links', wrap(async (req, res) => {
+    const item = waitingForDocument(req);
+    const { gmail } = live();
+    try { res.json({ links: await emailLinksOf(gmail, item.id), canRender: browserAvailable() }); } catch {
+      throw new HttpError(502, 'gmail_unavailable');
+    }
+  }));
+
+  // A link the owner picked (from the email, or the PDF's own address copied from the vendor's site). Downloaded
+  // as a file first; a link that opens a web page is then opened in the headless browser, which takes the PDF the
+  // page loads or, with none, saves the page itself as a PDF (marked on the item, so the owner checks it).
+  r.post('/items/:id/from-link', wrap(async (req, res) => {
+    const item = waitingForDocument(req);
+    const { url } = parse(z.object({ url: z.string().trim().url().max(2000) }), req.body);
+    let host = 'link';
+    try { host = new URL(url).hostname; } catch { /* checked by zod */ }
+    const failed = (e: unknown) => res.status(422).json({
+      error: e instanceof LinkError ? e.code : 'link_failed', detail: sanitizeError(e instanceof Error ? e.message : String(e)),
+    });
+    let pdf: Buffer;
+    let source = `link:${host}`;
+    try { pdf = await downloadPdf(url); } catch (e) {
+      const pageLink = e instanceof LinkError && (e.code === 'link_not_pdf' || e.code === 'link_failed');
+      if (!pageLink || !browserAvailable()) { failed(e); return; }
+      try {
+        const r = await renderPage(url);
+        pdf = r.pdf;
+        source = r.kind === 'page' ? `page:${host}` : `browser:${host}`;
+      } catch (e2) {
+        if (e2 instanceof BrowserUnavailableError) { failed(e); return; }
+        failed(e2); return;
+      }
+    }
+    res.status(201).json(await attachAndRun(item.id, `${host}.pdf`, pdf, source));
+  }));
+
+  // The owner looked at a document they handed in for an email (a saved web page, say) and it is not the
+  // document: it is dismissed and the email's item goes back to waiting for its document.
+  r.post('/items/:id/detach', wrap((req, res) => {
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    const from = eventsOf(item.id).map((e) => /^attached_by_owner:[^;]*;from:(.+)$/.exec(e.note ?? '')?.[1]).find(Boolean);
+    const placeholder = from ? getItem(from) : null;
+    if (!placeholder || item.storagePath || item.accountingRef || isTerminal(item.state) || placeholder.state !== 'dismissed') {
+      throw new HttpError(409, 'item_not_detachable');
+    }
+    getDb().transaction(() => {
+      transition(item.id, 'dismissed', undefined, 'not_the_document');
+      transition(placeholder.id, 'needs_attention', placeholder.reason ?? 'no_document', 'document_detached');
+    })();
+    res.json({ id: placeholder.id });
+  }));
+
+  // A file the owner downloaded from the vendor's site by hand (PDF, or a JPEG/PNG screenshot), as the raw body.
+  r.post('/items/:id/attach', express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), wrap(async (req, res) => {
+    const item = waitingForDocument(req);
+    if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'unsupported_file');
+    const { name } = parse(z.object({ name: z.string().max(300).optional() }), req.query);
+    res.status(201).json(await attachAndRun(item.id, name, req.body, 'file'));
   }));
 
   // The owner asks to read one unfiled document again with its vendor's current recipe (no AI).

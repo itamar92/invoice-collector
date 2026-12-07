@@ -1,3 +1,4 @@
+import { LinkError } from '../server/sources/links.js';
 import { test, beforeEach, after } from 'node:test';
 import { freshAccounts, TEST_EMAIL } from './helpers.js';
 import assert from 'node:assert/strict';
@@ -121,6 +122,31 @@ test('link returning HTML makes a link_not_pdf placeholder', async () => {
   assert.equal(it.state, 'needs_attention');
   assert.equal(it.reason, 'link_not_pdf');
   assert.equal(it.hasPdf, false);
+});
+
+test('a link to a viewer page: the headless browser gets the PDF the page loads; only that, never a printed page', async () => {
+  const { g } = fakeGmail({
+    m1: msg('m1', { html: '<a href="https://bills.example.test/bill-viewer/abc">לצפייה בחשבון</a>' }),
+    m2: msg('m2', { html: '<a href="https://bills.example.test/bill-viewer/def">לצפייה בחשבון</a>' }),
+  });
+  const asked: { url: string; pdfOnly?: boolean }[] = [];
+  const htmlPage = (async () => pdfResponse(Buffer.from('<html><body><div id=app></div></body></html>'))) as typeof fetch;
+  await ingestMessage(g, 'm1', 'ongoing', {
+    resolve: publicResolve, fetchImpl: htmlPage,
+    render: async (url, o) => { asked.push({ url, pdfOnly: o?.pdfOnly }); return { pdf: pdf('from viewer'), kind: 'pdf' }; },
+  });
+  assert.deepEqual(asked, [{ url: 'https://bills.example.test/bill-viewer/abc', pdfOnly: true }]);
+  const [it] = listItems({ messageId: 'm1' });
+  assert.equal(it.state, 'queued');
+  assert.equal(it.hasPdf, true);
+  // The page shows no PDF: the email stays waiting for the owner, with the usual reason.
+  await ingestMessage(g, 'm2', 'ongoing', {
+    resolve: publicResolve, fetchImpl: htmlPage,
+    render: async () => { throw new LinkError('link_not_pdf', 'the page shows no PDF'); },
+  });
+  const [it2] = listItems({ messageId: 'm2' });
+  assert.equal(it2.state, 'needs_attention');
+  assert.equal(it2.reason, 'link_not_pdf');
 });
 
 test('a linked invoice wins over a banner image in the same email', async () => {
