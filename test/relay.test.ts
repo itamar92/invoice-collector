@@ -204,3 +204,126 @@ test('instance API: connect registers once and returns the link; changing the hu
   assert.equal(getSecret('telegram_relay_auth'), null);
   updateSettings({ telegramRelayUrl: '' });
 });
+
+test('hub commands: /help lists them, /status reports waiting documents and an idle app, unknown text gets help', async () => {
+  const h = await bootHub();
+  await linked(h, 501);
+
+  await h.hub.handle(text(501, '/help'));
+  const help = h.sent.at(-1)!.text;
+  for (const c of h.hub.menu()) assert.ok(help.includes(`/${c.command}`), `/help lists /${c.command}`);
+
+  await h.hub.handle(text(501, '/start')); // a bare Start in a linked chat shows the help, not "not linked"
+  assert.equal(h.sent.at(-1)!.text, help);
+
+  await h.hub.handle(photo(501));
+  await h.hub.handle(text(501, '/status@shared_demo_bot'));
+  assert.match(h.sent.at(-1)!.text, /1 מסמכים ממתינים/);
+
+  h.setClock(new Date(NOW.getTime() + 10 * 60_000)); // the app has not polled for 10 minutes
+  await h.hub.handle(text(501, '/status'));
+  assert.match(h.sent.at(-1)!.text, /לא פנתה לבוט/);
+
+  await h.hub.handle(text(501, '/nonsense'));
+  assert.match(h.sent.at(-1)!.text, /צילום של קבלה/);
+});
+
+test('commands from a chat that is not linked are answered with how to link it, and the menu is valid for Telegram', async () => {
+  const h = await bootHub();
+  await h.hub.handle(text(999, '/status'));
+  assert.match(h.sent.at(-1)!.text, /עדיין לא מחובר/);
+  for (const c of h.hub.menu()) {
+    assert.match(c.command, /^[a-z0-9_]{1,32}$/);
+    assert.ok(c.description.length >= 3 && c.description.length <= 256);
+  }
+});
+
+test('starting the hub publishes the command menu to Telegram', async () => {
+  let published: { command: string }[] = [];
+  const h = await bootHub({}, { setCommands: async (c) => { published = c; } });
+  const poll = h.hub.start();
+  poll.stop();
+  await poll.done;
+  assert.deepEqual(published.map((c) => c.command), h.hub.menu().map((c) => c.command));
+});
+
+test('a forwarded command is answered by the instance from its own data; the hub never sees a document', async () => {
+  const h = await bootHub();
+  const { client } = await linked(h, 501);
+  assert.equal(listItems().length, 0);
+
+  await h.hub.handle(text(501, '/recent'));
+  const [cmd] = await client.updates(0);
+  assert.equal(cmd.command, 'recent');
+  await assert.rejects(client.file(cmd.id), (e) => e instanceof RelayError && e.status === 404); // never a Telegram file id
+
+  assert.equal(await relayPass(client, ctx, 0), 1);
+  assert.match(h.sent.at(-1)!.text, /עוד לא נקלטו/);
+  assert.deepEqual(await client.updates(0), []);
+
+  await h.hub.handle(photo(501));
+  assert.equal(await relayPass(client, ctx, 0), 1);
+  await h.hub.handle(text(501, '/recent'));
+  assert.equal(await relayPass(client, ctx, 0), 1);
+  assert.match(h.sent.at(-1)!.text, /המסמכים האחרונים/);
+  assert.match(h.sent.at(-1)!.text, /סופר דמו/);
+});
+
+test('/attention lists documents that wait for the owner and says so when none do', async () => {
+  const h = await bootHub();
+  const { client } = await linked(h, 501);
+  await h.hub.handle(text(501, '/attention'));
+  await relayPass(client, ctx, 0);
+  assert.match(h.sent.at(-1)!.text, /אין מסמכים שמחכים/);
+});
+
+test('a command to an app that is not polling gets a heads-up, and a stale one is dropped unanswered', async () => {
+  const h = await bootHub();
+  const { client } = await linked(h, 501);
+  h.setClock(new Date(NOW.getTime() + 60 * 60_000)); // the app was last seen an hour ago
+  await h.hub.handle(text(501, '/recent'));
+  assert.match(h.sent.at(-1)!.text, /לא פעילה/);
+  const before = h.sent.length;
+  assert.deepEqual((await client.updates(0)).map((u) => u.command), ['recent']); // still queued within ten minutes
+  h.setClock(new Date(NOW.getTime() + 2 * 60 * 60_000)); // then nobody answers for longer than that
+  assert.deepEqual(await client.updates(0), []);
+  assert.equal(h.sent.length, before); // dropped silently
+});
+
+test('an instance that does not know a forwarded command says so instead of failing', async () => {
+  const h = await bootHub();
+  const { client } = await linked(h, 501);
+  await h.hub.handle(text(501, '/recent'));
+  // The hub's menu is ahead of this instance: simulate by answering a name the instance has no code for.
+  const [cmd] = await client.updates(0);
+  await client.done(cmd.id, (await import('../server/sources/chatCommands.js')).runChatCommand('from_the_future'));
+  assert.match(h.sent.at(-1)!.text, /עוד לא נתמכת/);
+});
+
+test('the menu and /help include forwarded commands', async () => {
+  const h = await bootHub();
+  await linked(h, 501);
+  const names = h.hub.menu().map((c) => c.command);
+  assert.ok(names.includes('recent') && names.includes('attention'));
+  await h.hub.handle(text(501, '/help'));
+  assert.match(h.sent.at(-1)!.text, /\/recent/);
+});
+
+test('a receipt sent while the app is not polling is acknowledged as waiting, and a re-delivered update is not queued twice', async () => {
+  const h = await bootHub();
+  const { client } = await linked(h, 501);
+  h.setClock(new Date(NOW.getTime() + 60 * 60_000)); // the app was last seen an hour ago
+  await h.hub.handle(photo(501));
+  assert.match(h.sent.at(-1)!.text, /לא פעילה[\s\S]*ייקלט/);
+  assert.doesNotMatch(h.sent.at(-1)!.text, /קורא/);
+
+  const sentBefore = h.sent.length;
+  await h.hub.handle(photo(501)); // Telegram re-delivers the same update after a hub restart
+  assert.equal(h.sent.length, sentBefore, 'no second reply');
+  assert.equal((await client.updates(0)).length, 1, 'queued once');
+
+  assert.equal(await relayPass(client, ctx, 0), 1); // the app comes back and takes it in
+  assert.equal(listItems().length, 1);
+  await h.hub.handle(photo(501, 9)); // a new send of the file later is a new document
+  assert.match(h.sent.at(-1)!.text, /קורא/);
+});

@@ -7,6 +7,7 @@ import {
   BOT_MSG, pickFile, pollTelegram, telegramApi, TelegramError, type TelegramApi, type TgUpdate,
 } from '../sources/telegram.js';
 import { UploadError } from '../sources/upload.js';
+import { CHAT_COMMANDS, commandName } from '../sources/chatCommands.js';
 
 /**
  * Shared Telegram bot ("hub"): one bot serves many instances of this app, so their owners need no bot of their
@@ -38,6 +39,58 @@ const safeEqual = (a: string, b: string) => crypto.timingSafeEqual(Buffer.from(s
 type Tenant = { id: string };
 const tenantOf = (res: Response) => res.locals.tenant as Tenant;
 
+/** An instance that has not polled the hub for this long is shown as idle by /status. */
+const APP_IDLE_MS = 3 * 60_000;
+/**
+ * A forwarded command (see server/sources/chatCommands.ts) waits in relay_updates like a document does, marked by
+ * this prefix on file_id (a Telegram file id never contains ":"). One older than this is dropped unanswered: an
+ * answer to "/recent" hours later would only confuse.
+ */
+const COMMAND_PREFIX = 'cmd:';
+
+/** True when the instance has not polled the hub recently enough to be expected to answer soon. */
+function isAppIdle(tenantId: string, now: Date): boolean {
+  const seen = getDb().prepare('SELECT last_seen_at AS t FROM relay_tenants WHERE id = ?').get(tenantId) as { t: string | null } | undefined;
+  return !seen?.t || now.getTime() - new Date(seen.t).getTime() > APP_IDLE_MS;
+}
+const COMMAND_KEEP_MS = 10 * 60_000;
+
+interface CommandContext { chatId: string; tenantId: string; now: Date }
+interface HubCommand {
+  /** Shown in Telegram's "/" menu and in /help. */
+  description: string;
+  run(c: CommandContext): Promise<string> | string;
+}
+
+/**
+ * The chat commands of the shared bot, in menu order. This table is the single place to add, change or remove
+ * one: the replies, the "/" menu (pushed to Telegram at hub start) and /help all read it, and because every
+ * instance talks to this one hub, a change shows up for all of them as soon as the hub is redeployed.
+ * Names are lowercase Latin letters, digits or "_" (a Telegram rule). Commands here are answered by the hub
+ * itself; they cannot read an instance's documents (those never reach the hub).
+ */
+function hubCommands(db: () => ReturnType<typeof getDb>): Record<string, HubCommand> {
+  const list = (): string => [...Object.entries(table), ...Object.entries(CHAT_COMMANDS)]
+    .map(([name, c]) => `/${name} - ${c.description}`).join('\n');
+  const table: Record<string, HubCommand> = {
+    help: { description: 'מה אפשר לשלוח לבוט', run: () => `${BOT_MSG.help}\n\n${BOT_MSG.commandsTitle}\n${list()}` },
+    status: {
+      description: 'מצב החיבור והמסמכים הממתינים',
+      run: ({ tenantId, now }) => {
+        const waiting = (db().prepare('SELECT COUNT(*) AS n FROM relay_updates WHERE tenant_id = ?').get(tenantId) as { n: number }).n;
+        return `${BOT_MSG.statusLinked(waiting)}${isAppIdle(tenantId, now) ? `\n${BOT_MSG.statusAppIdle}` : ''}`;
+      },
+    },
+    stop: {
+      description: 'ניתוק הצ\'אט הזה',
+      run: ({ chatId }) => { db().prepare('DELETE FROM relay_chats WHERE chat_id = ?').run(chatId); return BOT_MSG.unlinked; },
+    },
+  };
+  return table;
+}
+/** Telegram sends a bare `/start` when someone opens the bot without a pairing link. */
+const COMMAND_ALIASES: Record<string, string> = { start: 'help' };
+
 export function createHub(opts: HubOptions) {
   const api = opts.api ?? telegramApi(opts.token);
   const clock = opts.now ?? (() => new Date());
@@ -45,6 +98,9 @@ export function createHub(opts: HubOptions) {
   const waiters = new Map<string, Set<() => void>>();
   const registrations = new Map<string, number[]>();
   let botName: string | null = null;
+  const commands = hubCommands(getDb);
+  const menu = () => [...Object.entries(commands), ...Object.entries(CHAT_COMMANDS)]
+    .map(([command, c]) => ({ command, description: c.description }));
 
   async function botUsername(): Promise<string> {
     botName ??= (await api.getMe()).username || null;
@@ -53,9 +109,17 @@ export function createHub(opts: HubOptions) {
   }
 
   const wake = (tenantId: string) => { for (const w of waiters.get(tenantId) ?? []) w(); };
-  const pending = (tenantId: string) => getDb().prepare(
-    'SELECT id, file_name AS fileName FROM relay_updates WHERE tenant_id = ? ORDER BY id LIMIT 5')
-    .all(tenantId) as { id: number; fileName: string | null }[];
+  const pending = (tenantId: string) => {
+    const db = getDb();
+    db.prepare('DELETE FROM relay_updates WHERE file_id LIKE ? AND created_at < ?')
+      .run(`${COMMAND_PREFIX}%`, new Date(clock().getTime() - COMMAND_KEEP_MS).toISOString());
+    return (db.prepare('SELECT id, file_id AS fileId, file_name AS fileName FROM relay_updates WHERE tenant_id = ? ORDER BY id LIMIT 5')
+      .all(tenantId) as { id: number; fileId: string; fileName: string | null }[])
+      .map((u) => u.fileId.startsWith(COMMAND_PREFIX)
+        ? { id: u.id, fileName: null, command: u.fileId.slice(COMMAND_PREFIX.length) }
+        : { id: u.id, fileName: u.fileName, command: null });
+  };
+
 
   // ---------- Telegram side ----------
 
@@ -85,22 +149,37 @@ export function createHub(opts: HubOptions) {
 
     const chat = db.prepare('SELECT tenant_id FROM relay_chats WHERE chat_id = ?').get(chatId) as { tenant_id: string } | undefined;
     if (!chat) { await api.sendMessage(chatId, BOT_MSG.sharedNotLinked); return; }
-    if (/^\/stop(?:@\w+)?$/.test(text)) {
-      db.prepare('DELETE FROM relay_chats WHERE chat_id = ?').run(chatId);
-      await api.sendMessage(chatId, BOT_MSG.unlinked);
+    const cmd = commandName(text);
+    const hubKey = cmd ? COMMAND_ALIASES[cmd] ?? cmd : null;
+    const command = hubKey && Object.hasOwn(commands, hubKey) ? commands[hubKey] : undefined;
+    if (command) {
+      await api.sendMessage(chatId, await command.run({ chatId, tenantId: chat.tenant_id, now }));
+      return;
+    }
+    if (cmd && Object.hasOwn(CHAT_COMMANDS, cmd)) { // answered by the user's own instance, which owns the data
+      db.prepare('INSERT INTO relay_updates (tenant_id, chat_id, file_id, file_name, created_at) VALUES (?, ?, ?, NULL, ?)')
+        .run(chat.tenant_id, chatId, `${COMMAND_PREFIX}${cmd}`, now.toISOString());
+      wake(chat.tenant_id);
+      if (isAppIdle(chat.tenant_id, now)) await api.sendMessage(chatId, BOT_MSG.commandAppIdle);
       return;
     }
     const file = pickFile(msg);
     if (!file) { await api.sendMessage(chatId, BOT_MSG.help); return; }
     if ('refuse' in file) { await api.sendMessage(chatId, file.refuse); return; }
-    db.transaction(() => {
+    // Telegram re-delivers the last batch after a hub restart (the read position is in memory): the same file
+    // already waiting for this chat is not queued, and not answered, a second time.
+    const queued = db.transaction(() => {
       db.prepare('DELETE FROM relay_updates WHERE created_at < ?').run(new Date(now.getTime() - UPDATE_KEEP_MS).toISOString());
       db.prepare('DELETE FROM relay_pair_codes WHERE expires_at <= ?').run(now.getTime());
+      if (db.prepare('SELECT 1 FROM relay_updates WHERE tenant_id = ? AND chat_id = ? AND file_id = ?').get(chat.tenant_id, chatId, file.fileId)) return false;
       db.prepare('INSERT INTO relay_updates (tenant_id, chat_id, file_id, file_name, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(chat.tenant_id, chatId, file.fileId, file.name.slice(0, 200), now.toISOString());
+      return true;
     })();
+    if (!queued) return;
     wake(chat.tenant_id);
-    await api.sendMessage(chatId, BOT_MSG.reading);
+    // Say so when nobody is there to read it now, instead of promising a reading that will not start yet.
+    await api.sendMessage(chatId, isAppIdle(chat.tenant_id, now) ? BOT_MSG.receivedAppIdle : BOT_MSG.reading);
   }
 
   // ---------- instance side (HTTP) ----------
@@ -187,7 +266,7 @@ export function createHub(opts: HubOptions) {
 
   router.get('/updates/:id/file', requireTenant, wrap(async (req, res) => {
     const u = ownUpdate(req, res);
-    if (!u) return fail(res, 404, 'not_found');
+    if (!u || u.file_id.startsWith(COMMAND_PREFIX)) return fail(res, 404, 'not_found'); // a command has no file
     try {
       res.type('application/octet-stream').send(await api.download(u.file_id));
     } catch (e) {
@@ -217,7 +296,12 @@ export function createHub(opts: HubOptions) {
   return {
     router,
     handle,
-    /** Starts reading the shared bot's messages. */
-    start: () => pollTelegram({ getToken: () => opts.token, makeApi: () => api, handle: (_api, u) => handle(u) }),
+    /** The "/" menu the hub publishes to Telegram. */
+    menu,
+    /** Starts reading the shared bot's messages and publishes the command menu (best effort). */
+    start: () => {
+      api.setCommands?.(menu()).catch((e) => console.error('relay hub: command menu not updated:', e instanceof Error ? e.message : 'error'));
+      return pollTelegram({ getToken: () => opts.token, makeApi: () => api, handle: (_api, u) => handle(u) });
+    },
   };
 }

@@ -323,6 +323,20 @@ One instance can run a bot that serves many instances. Create the bot with `@Bot
 answers at `PUBLIC_URL/relay/v1`; the address other instances enter in Settings is `PUBLIC_URL`. Your own instance
 connects to it the same way, with its own `PUBLIC_URL`. Do not also save this bot's token under "your own bot".
 
+**Bot commands.** Two tables define them, and both feed the replies, `/help` and Telegram's "/" menu (pushed to
+Telegram each time the hub starts):
+
+- `hubCommands` in `server/relay/hub.ts`: answered by the hub itself (`/help`, `/status`, `/stop`).
+- `CHAT_COMMANDS` in `server/sources/chatCommands.ts`: commands that read a user's own documents (`/recent`,
+  `/attention`). The hub only forwards them: it queues the command for that user's instance, which answers from its
+  own database and the answer goes back through the hub to the chat. No document or invoice data is stored at the
+  hub. A command waits at most 10 minutes; if the user's app is not polling, the chat is told so at once.
+
+Adding or rewording a command's name or description takes effect for every user when the hub restarts. What a
+forwarded command does (`run`) takes effect on a user's instance when that instance is updated; an instance that
+does not know a command yet replies that it is not supported. Own-bot setups (section above) get the same
+`/recent` and `/attention`.
+
 What the hub holds: for each instance an id and the hash of its credential, the chats linked to it (chat id and
 display name), and, only while a document waits for its instance, Telegram's file id. It never stores a document:
 the bytes are fetched from Telegram when the owning instance asks, and pass through the hub on the way. Waiting
