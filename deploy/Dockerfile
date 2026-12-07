@@ -22,11 +22,11 @@ RUN npm prune --omit=dev
 # ---- runtime stage: no compilers ----
 FROM node:22-bookworm-slim
 # Headless Chromium for invoice links that open a web page instead of a PDF (server/sources/browser.ts), with
-# fonts for Hebrew. About 300 MB; build with --build-arg WITH_BROWSER=0 to leave it out (the feature then turns off).
+# DejaVu fonts (they cover Hebrew). About 300 MB; build with --build-arg WITH_BROWSER=0 to leave it out (the feature then turns off).
 ARG WITH_BROWSER=1
 RUN if [ "$WITH_BROWSER" = "1" ]; then \
       apt-get update \
-      && apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-culmus \
+      && apt-get install -y --no-install-recommends chromium fonts-dejavu-core \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 ENV NODE_ENV=production \
