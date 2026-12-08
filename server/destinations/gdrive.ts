@@ -238,6 +238,9 @@ export class GoogleDriveStorage implements StorageDestination {
     const body = await readBody(res);
     if (res.status === 429 || res.status >= 500) throw new TransientError(`Google token refresh ${res.status}`);
     if (res.status !== 200 || typeof body?.access_token !== 'string') {
+      // invalid_grant: the saved sign-in is dead (revoked, password changed, or the Google app is still in
+      // "Testing" mode, where Google expires it after 7 days). Only reconnecting fixes it, so say so.
+      if (body?.error === 'invalid_grant') throw new Error(`Google Drive access expired or was revoked — reconnect Google Drive in Settings`);
       throw new Error(`Google token refresh failed (${res.status}): ${body?.error_description ?? body?.error ?? 'error'}`);
     }
     this.token = { value: body.access_token, expiresAt: this.now() + (Number(body.expires_in) || 3600) * 1000 };

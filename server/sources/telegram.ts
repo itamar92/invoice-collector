@@ -3,6 +3,7 @@ import type { Item } from '../core/items.js';
 import type { Deps } from '../core/types.js';
 import { getSecret } from '../secrets.js';
 import { getSettings } from '../settings.js';
+import { CHAT_COMMANDS, commandName, runChatCommand } from './chatCommands.js';
 import { MAX_UPLOAD_BYTES, UploadError, createUpload, runUpload } from './upload.js';
 
 /**
@@ -24,6 +25,8 @@ export interface TelegramApi {
   getMe(): Promise<{ username: string }>;
   getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]>;
   sendMessage(chatId: string, text: string): Promise<void>;
+  /** Replaces the bot's command menu (the "/" list in Telegram). Only the shared bot's hub uses it. */
+  setCommands?(commands: { command: string; description: string }[]): Promise<void>;
   /** The file's bytes; throws UploadError('too_large') above the upload limit. */
   download(fileId: string): Promise<Buffer>;
 }
@@ -57,6 +60,7 @@ export function telegramApi(token: string, fetchFn: typeof fetch = fetch): Teleg
     sendMessage: async (chatId, text) => {
       await call('sendMessage', { chat_id: chatId, text, link_preview_options: { is_disabled: true } });
     },
+    setCommands: async (commands) => { await call('setMyCommands', { commands }); },
     download: async (fileId) => {
       const f = await call<{ file_path?: string; file_size?: number }>('getFile', { file_id: fileId });
       if (!f.file_path) throw new TelegramError('telegram: file not available');
@@ -98,6 +102,18 @@ export const BOT_MSG = {
   badCode: 'קישור החיבור לא תקף או שפג תוקפו. אפשר ליצור קישור חדש בהגדרות האפליקציה.',
   sharedNotLinked: 'הצ\'אט הזה עדיין לא מחובר. כדי לחבר אותו: באפליקציה, הגדרות ← בוט טלגרם ← חיבור טלגרם.',
   unlinked: 'הצ\'אט נותק.',
+  commandsTitle: 'פקודות:',
+  statusLinked: (waiting: number) =>
+    waiting === 0 ? 'הצ\'אט מחובר. אין מסמכים שממתינים.' : `הצ'אט מחובר. ${waiting} מסמכים ממתינים שהאפליקציה תקלוט.`,
+  recentTitle: 'המסמכים האחרונים:',
+  recentNone: 'עוד לא נקלטו מסמכים.',
+  attentionTitle: (n: number) => (n === 1 ? 'מסמך אחד מחכה לטיפול:' : `${n} מסמכים מחכים לטיפול:`),
+  attentionMore: (n: number) => `ועוד ${n} באפליקציה.`,
+  attentionNone: 'אין מסמכים שמחכים לטיפול.',
+  commandUnsupported: 'הפקודה הזו עוד לא נתמכת בגרסה של האפליקציה שלך.',
+  receivedAppIdle: 'קיבלתי. האפליקציה שלך לא פעילה כרגע, והמסמך ייקלט ברגע שהיא תחזור.',
+  commandAppIdle: 'האפליקציה לא פעילה כרגע, אז אין מי שיענה. נסו שוב כשהיא חוזרת.',
+  statusAppIdle: 'האפליקציה לא פנתה לבוט בדקות האחרונות. מסמכים שנשלחו ייקלטו כשהיא תחזור.',
 };
 const MSG = BOT_MSG;
 
@@ -116,6 +132,8 @@ const STATE_MSG: Record<Item['state'], string> = {
 
 const base = () => (process.env.PUBLIC_URL ?? '').replace(/\/+$/, '');
 const link = (id: string) => (base() ? `\n${base()}/items/${id}` : '');
+/** A newline and the app's page for an item, or nothing when PUBLIC_URL is not set. */
+export const chatLink = link;
 
 function describe(item: Item): string {
   const f = item.fields;
@@ -190,6 +208,8 @@ export async function handleUpdate(api: TelegramApi, update: TgUpdate, ctx: BotC
     await api.sendMessage(chatId, MSG.notLinked(chatId));
     return;
   }
+  const cmd = commandName(msg.text ?? '');
+  if (cmd && Object.hasOwn(CHAT_COMMANDS, cmd)) { await api.sendMessage(chatId, runChatCommand(cmd)); return; }
   const file = pickFile(msg);
   if (!file) { await api.sendMessage(chatId, MSG.help); return; }
   if ('refuse' in file) { await api.sendMessage(chatId, file.refuse); return; }

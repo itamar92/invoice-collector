@@ -13,6 +13,7 @@ import type { IconName } from '../components/ui.js';
 import { t } from '../i18n/he.js';
 import { connectedName } from '../Layout.js';
 import type { MessageKey } from '../i18n/he.js';
+import { LegalLinks } from './Legal.js';
 
 interface Section { id: string; key: MessageKey; body: () => ReactNode }
 /** `status`: one line for the settings home; `warn` marks something the owner should look at. */
@@ -123,6 +124,7 @@ export default function Settings() {
           })}
         </ul>
       </nav>
+      <LegalLinks className="py-2" />
     </div>
   );
 }

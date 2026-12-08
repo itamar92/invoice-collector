@@ -87,6 +87,40 @@ export function findInvoiceLinks(html: string, text: string): string[] {
   return [...known, ...found].slice(0, MAX_LINKS);
 }
 
+export interface EmailLink {
+  url: string;
+  /** The anchor's visible text ('' for a bare URL in the plain-text part). */
+  text: string;
+  /** One of the links the collector tries on its own (findInvoiceLinks). */
+  tried: boolean;
+}
+const MAX_EMAIL_LINKS = 15;
+const NOISE = /^(mailto|tel):|\.(png|jpe?g|gif|svg|webp|css|js)(\?|$)|facebook\.com|instagram\.com|twitter\.com|x\.com\/|linkedin\.com|youtube\.com|whatsapp|wa\.me|apps\.apple\.com|play\.google\.com/i;
+
+/**
+ * Every web link in the email the owner may want to open by hand when the collector could not get the PDF: the
+ * ones it tried first, then the rest (no unsubscribe/privacy, social or image links). Deduped, max 15.
+ */
+export function listEmailLinks(html: string, text: string): EmailLink[] {
+  const tried = findInvoiceLinks(html, text);
+  const out: EmailLink[] = [];
+  const add = (raw: string, anchor: string) => {
+    const url = decodeEntities(raw.trim()).replace(/[)\].,;>]+$/, '');
+    if (!/^https?:\/\//i.test(url) || NOISE.test(url) || DROP.test(url) || DROP.test(anchor)) return;
+    const label = decodeEntities(anchor).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const seen = out.find((l) => l.url === url);
+    if (seen) { if (!seen.text && label) seen.text = label; return; }
+    out.push({ url, text: label, tried: tried.includes(url) });
+  };
+  const re = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of html.matchAll(re)) add(m[1] ?? m[2] ?? '', m[3].replace(/<[^>]*>/g, ' '));
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) add(m[0], '');
+  // The tried ones first, in the order they were tried.
+  out.sort((a, b) => (a.tried === b.tried ? 0 : a.tried ? -1 : 1)
+    || (a.tried ? tried.indexOf(a.url) - tried.indexOf(b.url) : 0));
+  return out.slice(0, MAX_EMAIL_LINKS);
+}
+
 function v4Blocked(a: number[]): boolean {
   const [x, y] = a;
   return (
@@ -144,12 +178,14 @@ export interface DownloadOptions {
   timeoutMs?: number;
   /** Extra request headers (e.g. a login cookie), sent only while the URL's host matches `hosts`. */
   headersFor?: { hosts: RegExp; headers: Record<string, string> };
+  /** Opens a link in a headless browser (browser.ts), when the link leads to a page. Absent: no browser step. */
+  render?: (url: string, opts?: { resolve?: DownloadOptions['resolve']; pdfOnly?: boolean }) => Promise<{ pdf: Buffer; kind: 'pdf' | 'page' }>;
 }
 
-const defaultResolve = (host: string) => lookup(host, { all: true });
+export const defaultResolve = (host: string) => lookup(host, { all: true });
 const MAX_REDIRECTS = 6;
 
-async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolve']>): Promise<void> {
+export async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolve']>): Promise<void> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new LinkError('link_blocked', `scheme not allowed: ${url.protocol}`);
   }
@@ -168,7 +204,7 @@ async function assertSafe(url: URL, resolve: NonNullable<DownloadOptions['resolv
   if (addrs.some((a) => isBlockedAddress(a.address))) throw new LinkError('link_blocked', 'host resolves to a blocked address');
 }
 
-const BROWSER_HEADERS: Record<string, string> = {
+export const BROWSER_HEADERS: Record<string, string> = {
   // Some vendor sites (behind Cloudflare and the like) refuse a bare server fetch; look like a browser.
   'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   accept: 'application/pdf,text/html;q=0.9,*/*;q=0.8',
@@ -179,7 +215,7 @@ const MAX_PAGE_DEPTH = 2;
 const MAX_PAGE_CANDIDATES = 4;
 
 /** The PDF inside a body: `%PDF-` within the first 1024 bytes (some servers send a short preamble). */
-function pdfFrom(buf: Buffer): Buffer | null {
+export function pdfFrom(buf: Buffer): Buffer | null {
   const at = buf.subarray(0, 1024).indexOf('%PDF-', 0, 'latin1');
   return at < 0 ? null : at === 0 ? buf : buf.subarray(at);
 }

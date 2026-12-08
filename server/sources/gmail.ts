@@ -7,30 +7,92 @@ import { createEmail, createItem, createPlaceholderItem, getEmail, getItem, isTe
 import { clearIngestFailure } from '../core/ingestFailures.js';
 import { knownVendorSenders } from '../core/recipeStore.js';
 import { ImageError, imageToPdf } from '../core/imagePdf.js';
-import { LinkError, downloadPdf, findInvoiceLinks } from './links.js';
-import type { DownloadOptions } from './links.js';
+import { LinkError, downloadPdf, findInvoiceLinks, listEmailLinks } from './links.js';
+import type { DownloadOptions, EmailLink } from './links.js';
 import { metaReceiptDocument, parseMetaReceipt } from './meta.js';
+import { browserAvailable, renderPage } from './browser.js';
+import type { RenderFn } from './browser.js';
 import { kvish6Document, kvish6InvoiceId } from './kvish6.js';
 
 /**
- * Without a label: only mail that names a tax document (חשבונית מס, חשבונית מס קבלה, קבלה, or the English
- * invoice/receipt of foreign vendors). Any PDF attachment, or the bare word חשבונית (חשבונית עסקה, proforma),
- * is not enough. Subjects that announce a price quote or insurance papers are left out.
+ * Without a label: only mail that names a tax document (חשבונית מס, חשבונית מס קבלה, קבלה, a monthly or
+ * municipal-tax invoice, חשבון חוזה, or the English invoice/receipt of foreign vendors). Any PDF attachment, or the
+ * bare word חשבונית, is not enough. חשבונית עסקה / proforma is no tax document, and subjects that announce a price
+ * quote, insurance papers or an annual report are left out.
  */
 export const NOT_INVOICE_SUBJECTS = [
+  'חשבונית עסקה', 'חשבוניות עסקה', 'חשבון עסקה', 'proforma', 'pro forma', 'pro-forma',
   'הצעת מחיר', 'quote', 'quotation', 'proposal',
-  'פוליסה', 'פוליסת', 'מסמכי ביטוח', 'הצעת ביטוח', 'חידוש ביטוח', 'דוח שנתי', 'דיווח שנתי', 'policy',
+  'פוליסה', 'פוליסת', 'מסמכי ביטוח', 'הצעת ביטוח', 'חידוש ביטוח', 'policy',
+  'דוח שנתי', 'דיווח שנתי', 'annual report', 'annual statement',
 ];
-const subjectTerm = (s: string) => (s.includes(' ') ? `"${s}"` : s);
+/**
+ * Senders whose mail is never a supplier's invoice: the accounting service the owner issues their own documents
+ * from (Morning, formerly Green Invoice) mails a copy of every חשבונית מס / קבלה they issue. Whole domains.
+ */
+export const OWN_DOCUMENT_SENDERS = ['morning.co', 'greeninvoice.co.il'];
+/** The words that name a tax document (Gmail search terms; phrases are quoted). */
+export const INVOICE_TERMS = [
+  'חשבונית מס', 'חשבונית מס קבלה', 'קבלה', 'חשבונית חודשית', 'החשבונית החודשית', 'חשבונית חודשי',
+  'חשבונית ארנונה', 'חשבון חוזה',
+  // a phone, internet or utility bill: "החשבון שלך לחודש נובמבר"
+  'החשבון שלך', 'חשבון לחודש', 'החשבון לחודש', 'חשבון חודשי', 'החשבון החודשי', 'חשבון תקופתי', 'החשבון התקופתי',
+  'tax invoice', 'invoice', 'receipt', 'monthly invoice', 'your bill', 'monthly bill',
+];
+const subjectTerm = (s: string) => (/[\s"-]/.test(s) ? `"${s.replace(/"/g, '')}"` : s);
 export const NOT_INVOICE_QUERY = NOT_INVOICE_SUBJECTS.map((s) => `-subject:${subjectTerm(s)}`).join(' ');
-const INVOICE_WORDS = '"חשבונית מס" OR "קבלה" OR "tax invoice" OR invoice OR receipt';
+const INVOICE_WORDS = INVOICE_TERMS.map(subjectTerm).join(' OR ');
 export const INVOICE_QUERY = invoiceQuery([]);
+
+function senderTerms(senders: string[]): string[] {
+  return senders.map((x) => x.replace(/["\\()\s]/g, '')).filter((x) => x !== '');
+}
 
 /** The unlabelled search; `senders` (known vendors' addresses or domains) are fetched whatever they say. */
 export function invoiceQuery(senders: string[]): string {
-  const from = senders.map((x) => x.replace(/["\\()\s]/g, '')).filter((x) => x !== '');
+  const from = senderTerms(senders);
   const any = from.length > 0 ? `${INVOICE_WORDS} OR from:(${from.join(' OR ')})` : INVOICE_WORDS;
   return `(${any}) ${NOT_INVOICE_QUERY} -in:sent -in:chats`;
+}
+
+/**
+ * The missed-by-label search, stricter than the unlabelled one: the subject itself names a tax document (a match
+ * in the body is not enough), or the mail comes from a known vendor.
+ */
+export function missedQuery(senders: string[]): string {
+  const from = senderTerms(senders);
+  const any = from.length > 0 ? `subject:(${INVOICE_WORDS}) OR from:(${from.join(' OR ')})` : `subject:(${INVOICE_WORDS})`;
+  return `(${any}) ${NOT_INVOICE_QUERY} -from:(${OWN_DOCUMENT_SENDERS.join(' OR ')}) -in:sent -in:chats`;
+}
+export const SUBJECT_INVOICE_QUERY = missedQuery([]);
+
+/** The sender is one of `known` (a whole address, or a domain and its subdomains). */
+export function isKnownSender(sender: string | null | undefined, known: string[]): boolean {
+  const s = bareAddress(sender ?? '');
+  const domain = s.split('@')[1] ?? '';
+  return s !== '' && known.some((k) => (k.includes('@') ? s === k : domain === k || domain.endsWith(`.${k}`)));
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[״"׳']/g, '').replace(/[\s_-]+/g, ' ');
+/** Hebrew words take one-letter prefixes (ה, ו, ב, ל, מ, ש, כ): הקבלה, והחשבונית. */
+const wordIn = (hay: string, w: string) =>
+  new RegExp(`(?<![\\p{L}])${/[א-ת]/.test(w) ? '[הובלמשכ]{0,2}' : ''}${norm(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'u').test(hay);
+/**
+ * The subject names a tax document and nothing that is not one (חשבונית עסקה, quote, policy, annual report).
+ * Gmail's own matching is looser (it also matches the body); this is the final word for the missed list.
+ */
+export function isInvoiceSubject(subject: string | null | undefined): boolean {
+  return !isNotInvoiceSubject(subject) && INVOICE_TERMS.some((w) => wordIn(norm(subject ?? ''), w));
+}
+/** חשבונית עסקה, a quote, a policy, an annual report… */
+export function isNotInvoiceSubject(subject: string | null | undefined): boolean {
+  const s = norm(subject ?? '');
+  return NOT_INVOICE_SUBJECTS.some((w) => wordIn(s, w));
+}
+/** Belongs on the missed list: a tax-document subject, or any subject from a known vendor, but never an excluded one or the owner's own invoicing service. */
+export function isMissedCandidate(subject: string | null | undefined, sender: string | null | undefined, known: string[]): boolean {
+  if (isKnownSender(sender, OWN_DOCUMENT_SENDERS)) return false; // a copy of a document the owner issued
+  return isInvoiceSubject(subject) || (!isNotInvoiceSubject(subject) && isKnownSender(sender, known));
 }
 export const DONE_LABEL = 'invoice-collector/done';
 
@@ -51,8 +113,8 @@ export const MAX_IMAGES_PER_MESSAGE = 5;
 /** What the ingest functions need from Gmail; tests inject a fake. */
 export interface GmailSource {
   listCandidateMessages(opts: { after: string; labelled: boolean }): Promise<string[]>;
-  /** Every message id matching a Gmail search query (paged). */
-  searchMessages(q: string): Promise<string[]>;
+  /** Every message id matching a Gmail search query (paged), optionally only mail carrying all of `labelIds`. */
+  searchMessages(q: string, labelIds?: string[]): Promise<string[]>;
   fetchMessage(id: string): Promise<GmailMessage>;
   /** Sender, subject and date only (format=metadata): no body, no attachments. */
   fetchHeaders(id: string): Promise<{ id: string; sender: string; subject: string; receivedAt: string }>;
@@ -114,21 +176,33 @@ export class GmailClient implements GmailSource {
   }
 
   async listCandidateMessages(opts: { after: string; labelled: boolean }): Promise<string[]> {
-    let q: string;
-    if (opts.labelled) {
-      q = `${labelQuery(getSettings().gmailLabels)} after:${opts.after}`;
-    } else {
-      q = `${invoiceQuery(knownVendorSenders())} after:${opts.after}`;
+    const rest = `after:${opts.after} -label:"${DONE_LABEL}"`;
+    if (!opts.labelled) return this.searchMessages(`${invoiceQuery(knownVendorSenders())} ${rest}`);
+    // One search per label, by label id: Gmail's `label:"…"` text operator does not match every name (spaces,
+    // dashes, slashes, Hebrew…), so an OR of names silently dropped all but the simple ones. A name Gmail no
+    // longer lists falls back to the text operator.
+    const names = getSettings().gmailLabels;
+    if (names.length === 0) throw new Error('no Gmail label is set');
+    const list = await this.api(`${API}/labels`);
+    const all = (list?.labels ?? []) as { id: string; name: string }[];
+    const ids = new Set<string>();
+    const byText: string[] = [];
+    for (const name of names) {
+      const found = all.find((l) => l.name === name)
+        ?? all.find((l) => l.name.toLowerCase() === name.toLowerCase());
+      if (!found) { byText.push(name); continue; }
+      for (const id of await this.searchMessages(rest, [found.id])) ids.add(id);
     }
-    q += ` -label:"${DONE_LABEL}"`;
-    return this.searchMessages(q);
+    if (byText.length > 0) for (const id of await this.searchMessages(`${labelQuery(byText)} ${rest}`)) ids.add(id);
+    return [...ids];
   }
 
-  async searchMessages(q: string): Promise<string[]> {
+  async searchMessages(q: string, labelIds: string[] = []): Promise<string[]> {
     const ids: string[] = [];
     let pageToken: string | undefined;
     do {
       const params = new URLSearchParams({ q, maxResults: '500' });
+      for (const l of labelIds) params.append('labelIds', l);
       if (pageToken) params.set('pageToken', pageToken);
       const r = await this.api(`${API}/messages?${params}`);
       for (const m of r?.messages ?? []) ids.push(m.id);
@@ -295,6 +369,9 @@ export class GmailClient implements GmailSource {
     const body: any = await res.json().catch(() => ({}));
     if (res.status === 429 || res.status >= 500) throw new TransientError(`Google token refresh ${res.status}`);
     if (res.status !== 200 || typeof body?.access_token !== 'string') {
+      // invalid_grant: the saved sign-in is dead (revoked, password changed, or the Google app is still in
+      // "Testing" mode, where Google expires it after 7 days). Only reconnecting fixes it, so say so.
+      if (body?.error === 'invalid_grant') throw new Error(`Gmail access expired or was revoked — reconnect Gmail in Settings`);
       throw new Error(`Google token refresh failed (${res.status}): ${body?.error_description ?? body?.error ?? 'error'}`);
     }
     this.token = { value: body.access_token, expiresAt: this.now() + (Number(body.expires_in) || 3600) * 1000 };
@@ -376,12 +453,28 @@ async function findDocuments(msg: GmailMessage, downloadOpts?: DownloadOptions):
     } else if (kvish6) {
       try { pdfs.push(await kvish6Document(kvish6, downloadOpts)); } catch (e) { fail(e, 'service.kvish6.co.il'); }
     } else {
-      for (const url of findInvoiceLinks(msg.html, msg.text)) {
+      const links = findInvoiceLinks(msg.html, msg.text);
+      for (const url of links) {
         try {
           pdfs.push({ name: 'link.pdf', data: await downloadPdf(url, downloadOpts) });
           break; // R20: the first successful PDF wins
         } catch (e) {
           fail(e, linkHost(url));
+        }
+      }
+      // The link opened a web page: a bill viewer often loads the PDF with JavaScript, which only a browser runs.
+      // Only a PDF the page loads counts here; printing the page itself is the owner's call (item page).
+      const render: RenderFn | null = downloadOpts ? downloadOpts.render ?? null : browserAvailable() ? renderPage : null;
+      if (pdfs.length === 0 && failure === 'link_not_pdf' && render) {
+        for (const url of links.slice(0, 2)) {
+          try {
+            const r = await render(url, { resolve: downloadOpts?.resolve, pdfOnly: true });
+            pdfs.push({ name: 'link.pdf', data: r.pdf, note: `found_by_browser:${linkHost(url)}` });
+            failure = null;
+            break;
+          } catch (e) {
+            if (!(e instanceof LinkError)) failureDetail = `${failureDetail ?? ''}; browser: ${(e as Error).message}`.slice(0, 400);
+          }
         }
       }
     }
@@ -450,6 +543,14 @@ export async function refetchItem(
     transition(itemId, 'dismissed', item.reason ?? undefined, 'refetched');
   })();
   return { found: pdfs.length, failure: pdfs.length ? null : failure ?? 'no_document', detail: failureDetail };
+}
+
+/** The web links in an item's email, read from Gmail again, for the owner to open or try one by hand. */
+export async function emailLinksOf(gmail: GmailSource, itemId: string): Promise<EmailLink[]> {
+  const item = getItem(itemId);
+  if (!item) throw new Error(`Unknown item: ${itemId}`);
+  const msg = await gmail.fetchMessage(item.messageId);
+  return listEmailLinks(msg.html, msg.text);
 }
 
 const linkHost = (url: string) => { try { return new URL(url).hostname; } catch { return 'link'; } };

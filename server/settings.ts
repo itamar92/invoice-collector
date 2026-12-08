@@ -83,6 +83,8 @@ export type Settings = {
   /** Base folder of the private documents; empty = they stay under storageRoot. */
   privateRoot: string;
   accountant: AccountantSettings;
+  /** What happened to the last document notification sent to the phones (shown under the bell). */
+  lastPush: { at: string; devices: number; sent: number; error: string | null } | null;
 };
 
 /**

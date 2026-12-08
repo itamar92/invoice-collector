@@ -99,4 +99,5 @@ export const IL_DEFAULTS: Settings = {
   privateSpace: false,
   privateRoot: '',
   accountant: { enabled: false, name: '', email: '', folder: 'לרואה חשבון', link: '' },
+  lastPush: null,
 };

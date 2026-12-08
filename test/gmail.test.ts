@@ -1,3 +1,4 @@
+import { LinkError } from '../server/sources/links.js';
 import { test, beforeEach, after } from 'node:test';
 import { freshAccounts, TEST_EMAIL } from './helpers.js';
 import assert from 'node:assert/strict';
@@ -123,6 +124,31 @@ test('link returning HTML makes a link_not_pdf placeholder', async () => {
   assert.equal(it.hasPdf, false);
 });
 
+test('a link to a viewer page: the headless browser gets the PDF the page loads; only that, never a printed page', async () => {
+  const { g } = fakeGmail({
+    m1: msg('m1', { html: '<a href="https://bills.example.test/bill-viewer/abc">לצפייה בחשבון</a>' }),
+    m2: msg('m2', { html: '<a href="https://bills.example.test/bill-viewer/def">לצפייה בחשבון</a>' }),
+  });
+  const asked: { url: string; pdfOnly?: boolean }[] = [];
+  const htmlPage = (async () => pdfResponse(Buffer.from('<html><body><div id=app></div></body></html>'))) as typeof fetch;
+  await ingestMessage(g, 'm1', 'ongoing', {
+    resolve: publicResolve, fetchImpl: htmlPage,
+    render: async (url, o) => { asked.push({ url, pdfOnly: o?.pdfOnly }); return { pdf: pdf('from viewer'), kind: 'pdf' }; },
+  });
+  assert.deepEqual(asked, [{ url: 'https://bills.example.test/bill-viewer/abc', pdfOnly: true }]);
+  const [it] = listItems({ messageId: 'm1' });
+  assert.equal(it.state, 'queued');
+  assert.equal(it.hasPdf, true);
+  // The page shows no PDF: the email stays waiting for the owner, with the usual reason.
+  await ingestMessage(g, 'm2', 'ongoing', {
+    resolve: publicResolve, fetchImpl: htmlPage,
+    render: async () => { throw new LinkError('link_not_pdf', 'the page shows no PDF'); },
+  });
+  const [it2] = listItems({ messageId: 'm2' });
+  assert.equal(it2.state, 'needs_attention');
+  assert.equal(it2.reason, 'link_not_pdf');
+});
+
 test('a linked invoice wins over a banner image in the same email', async () => {
   const { g } = fakeGmail({ m1: msg('m1', { html: '<a href="https://files.example.test/invoice/1">לצפייה בחשבונית</a>', images: [{ name: 'banner.jpg', data: JPEG }] }) });
   await ingestMessage(g, 'm1', 'ongoing', { resolve: publicResolve, fetchImpl: (async () => pdfResponse(pdf('linked'))) as typeof fetch });
@@ -209,23 +235,44 @@ test('query strings: labelled and unlabelled, all pages followed', async () => {
   updateSettings({ gmailLabels: ['Invoices'] });
   const f = fakeFetch((c) => {
     if (isToken(c)) return json(200, { access_token: 'AT', expires_in: 3600 });
+    if (c.url.endsWith('/labels')) return json(200, { labels: [{ id: 'L1', name: 'Invoices' }, { id: 'L2', name: 'קבלות - Recipts' }] });
     return new URL(c.url).searchParams.get('pageToken')
       ? json(200, { messages: [{ id: 'm3' }] })
       : json(200, { messages: [{ id: 'm1' }, { id: 'm2' }], nextPageToken: 'P2' });
   });
   const gc = new GmailClient({ fetchImpl: f.impl });
+  const searches = () => f.calls.filter((c) => c.url.includes('/messages?'));
+  const labelIds = (c: Call) => new URL(c.url).searchParams.getAll('labelIds');
   assert.deepEqual(await gc.listCandidateMessages({ after: '2026/01/01', labelled: true }), ['m1', 'm2', 'm3']);
-  assert.equal(q(f.calls[1]), 'label:"Invoices" after:2026/01/01 -label:"invoice-collector/done"');
+  assert.equal(q(searches()[0]), 'after:2026/01/01 -label:"invoice-collector/done"');
+  assert.deepEqual(labelIds(searches()[0]), ['L1']);
   await gc.listCandidateMessages({ after: '2026/01/01', labelled: false });
-  assert.equal(q(f.calls[3]), `${INVOICE_QUERY} after:2026/01/01 -label:"invoice-collector/done"`);
-  assert.match(INVOICE_QUERY, /^\("חשבונית מס" OR "קבלה" OR "tax invoice" OR invoice OR receipt\) /);
+  assert.equal(q(searches()[2]), `${INVOICE_QUERY} after:2026/01/01 -label:"invoice-collector/done"`);
+  assert.deepEqual(labelIds(searches()[2]), []);
+  assert.match(INVOICE_QUERY, /^\("חשבונית מס" OR "חשבונית מס קבלה" OR קבלה OR .* OR "חשבון חוזה" OR .* OR "tax invoice" OR invoice OR receipt OR "monthly invoice" OR "your bill" OR "monthly bill"\) /);
+  assert.ok(INVOICE_QUERY.includes('"החשבון שלך"'));
+  assert.ok(INVOICE_QUERY.includes('-subject:"חשבונית עסקה"') && INVOICE_QUERY.includes('-subject:"דוח שנתי"'));
   assert.ok(!INVOICE_QUERY.includes('filename:pdf'), 'a PDF attachment alone is not enough');
   assert.ok(INVOICE_QUERY.includes('-subject:"הצעת מחיר"') && INVOICE_QUERY.includes('-subject:פוליסה'));
   assert.ok(INVOICE_QUERY.endsWith('-in:sent -in:chats'));
   assert.deepEqual(getSettings().gmailLabels, ['Invoices']);
-  updateSettings({ gmailLabels: ['Invoices', 'קבלות - Recipts'] });
-  await gc.listCandidateMessages({ after: '2026/01/01', labelled: true });
-  assert.equal(q(f.calls[5]), '(label:"Invoices" OR label:"קבלות - Recipts") after:2026/01/01 -label:"invoice-collector/done"');
+});
+
+test('several labels: one search per label id, results merged; a label Gmail no longer lists falls back to its name', async () => {
+  updateSettings({ gmailLabels: ['Invoices', 'קבלות - Recipts', 'Gone'] });
+  const f = fakeFetch((c) => {
+    if (isToken(c)) return json(200, { access_token: 'AT', expires_in: 3600 });
+    if (c.url.endsWith('/labels')) return json(200, { labels: [{ id: 'L1', name: 'Invoices' }, { id: 'L2', name: 'קבלות - Recipts' }] });
+    const p = new URL(c.url).searchParams;
+    const byLabel: Record<string, string[]> = { L1: ['a', 'b'], L2: ['b', 'c'] };
+    const ids = p.getAll('labelIds').length ? byLabel[p.getAll('labelIds')[0]] : ['d'];
+    return json(200, { messages: ids.map((id) => ({ id })) });
+  });
+  const gc = new GmailClient({ fetchImpl: f.impl });
+  assert.deepEqual(await gc.listCandidateMessages({ after: '2026/01/01', labelled: true }), ['a', 'b', 'c', 'd']);
+  const searches = f.calls.filter((c) => c.url.includes('/messages?'));
+  assert.deepEqual(searches.map((c) => new URL(c.url).searchParams.getAll('labelIds')), [['L1'], ['L2'], []]);
+  assert.equal(q(searches[2]), 'label:"Gone" after:2026/01/01 -label:"invoice-collector/done"');
 });
 
 test('fetchMessage walks MIME parts, decodes PDFs, bare lowercase sender', async () => {

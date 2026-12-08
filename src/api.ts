@@ -148,6 +148,10 @@ export interface MissedRow {
   messageId: string; sender: string | null; subject: string | null; receivedAt: string | null;
   foundAt: string; status: 'open' | 'queued' | 'hidden';
 }
+export interface MissedPreview {
+  messageId: string; sender: string; subject: string; receivedAt: string; hasHtml: boolean;
+  attachments: { index: number; name: string; kind: 'pdf' | 'image'; size: number }[];
+}
 export interface IngestFailure { messageId: string; mode: string; error: string; attempts: number; firstAt: string; lastAt: string }
 
 export type MorningModes = { api_fields: boolean; api_file: boolean };
@@ -175,6 +179,8 @@ export interface GmailSuggestions {
   ownTaxIds: { taxId: string; vendors: number }[];
 }
 export interface SettingsResponse { settings: Settings; secrets: Record<SecretKey, boolean>; morningModes: MorningModes | null }
+
+export interface EmailLink { url: string; text: string; tried: boolean }
 
 /** A failed API call; `message` is already Hebrew. */
 export class ApiError extends Error {
@@ -235,6 +241,7 @@ export const api = {
   logout: () => send<void>('POST', '/api/logout'),
   me: () => get<Me>('/api/me'),
   authOptions: () => get<{ google: boolean }>('/api/auth/options'),
+  legal: () => get<{ operator: string | null; contact: string | null }>('/api/legal'),
   invite: (token: string) => get<{ email: string | null; google: boolean }>(`/api/invites/${enc(token)}`),
   acceptInvite: (token: string, body: { email: string; name?: string; password: string }) =>
     send<Me>('POST', `/api/invites/${enc(token)}/accept`, body),
@@ -283,6 +290,16 @@ export const api = {
   /** Moves the document to the business or the private side (a filed one moves folder too). */
   setSpace: (id: string, space: Space) => send<SpaceResult>('PUT', `/api/items/${enc(id)}/space`, { space }),
   retry: (id: string) => send<Item & { refetched?: number }>('POST', `/api/items/${enc(id)}/retry`),
+  /** The web links in an item's email, for one whose document the collector could not get. */
+  emailLinks: (id: string) => get<{ links: EmailLink[]; canRender: boolean }>(`/api/items/${enc(id)}/links`),
+  /** A document handed in for an email is not the right one: dismiss it, the email's item waits again. */
+  detach: (id: string) => send<{ id: string }>('POST', `/api/items/${enc(id)}/detach`),
+  /** Downloads the document from a link the owner picked; the new item is read right away. */
+  fromLink: (id: string, url: string) =>
+    send<{ id: string; duplicate: boolean }>('POST', `/api/items/${enc(id)}/from-link`, { url }),
+  /** A file the owner downloaded by hand, as the document of this item's email. */
+  attach: (id: string, file: Blob, name: string) =>
+    send<{ id: string; duplicate: boolean }>('POST', `/api/items/${enc(id)}/attach?name=${enc(name.slice(0, 200))}`, file),
   dismiss: (id: string) => send<Item>('POST', `/api/items/${enc(id)}/dismiss`),
   /** Deletes the filed copy from the cloud, takes back the Morning draft when possible, and dismisses. */
   remove: (id: string, ignoreVendor = false) => send<RemoveResult>('POST', `/api/items/${enc(id)}/remove`, { ignoreVendor }),
@@ -290,6 +307,7 @@ export const api = {
   pushKey: () => get<{ publicKey: string }>('/api/push/key'),
   pushSubscribe: (sub: PushSubscriptionJSON) => send<{ ok: true }>('POST', '/api/push/subscribe', sub),
   pushUnsubscribe: (endpoint: string) => send<{ ok: true }>('POST', '/api/push/unsubscribe', { endpoint }),
+  pushStatus: () => get<{ devices: number; last: Settings['lastPush'] }>('/api/push/status'),
   pushTest: () => send<{ sent: number; failed: number; devices: number; errors: string[] }>('POST', '/api/push/test'),
   clearNotifications: (ids?: number[]) => send<{ changed: number; unread: number }>('POST', '/api/notifications/clear', ids ? { ids } : {}),
   /** "Worth a look" documents the owner checked: off that list (until the vendor's recipe fails on them again). */
@@ -355,6 +373,9 @@ export const api = {
   missed: () => get<MissedRow[]>('/api/missed'),
   queueMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/queue`),
   hideAllMissed: () => send<{ hidden: number }>('POST', '/api/missed/hide-all'),
+  missedPreview: (id: string) => get<MissedPreview>(`/api/missed/${enc(id)}/preview`),
+  missedBodyUrl: (id: string, images = false) => `/api/missed/${enc(id)}/body${images ? '?images=1' : ''}`,
+  missedAttachmentUrl: (id: string, n: number) => `/api/missed/${enc(id)}/attachments/${n}`,
   hideMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/hide`),
 
   settings: () => get<SettingsResponse>('/api/settings'),
