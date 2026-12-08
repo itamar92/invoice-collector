@@ -1,10 +1,10 @@
-import type { ExtractedFields, ItemState, Reason } from '../server/core/types.js';
+import type { DocKind, ExtractedFields, ItemState, Reason, Space } from '../server/core/types.js';
 import type { Category, Settings, StorageProvider } from '../server/settings.js';
 import type { SecretKey } from '../server/secrets.js';
 import type { Stats } from '../server/stats.js';
 import { tDyn } from './i18n/he.js';
 
-export type { Category, StorageProvider, ExtractedFields, ItemState, Reason, SecretKey, Settings, Stats };
+export type { Category, DocKind, StorageProvider, ExtractedFields, ItemState, Reason, SecretKey, Settings, Space, Stats };
 
 export interface Summary {
   attention: number; awaitingVendor: number; awaitingBackfillApproval: number; waitingAi: number; worthALook: number; missedOpen: number;
@@ -19,7 +19,9 @@ export interface ItemEmail { sender: string | null; subject: string | null; rece
 
 /** "A document finished processing" (the UI writes the text). */
 export interface AppNotification {
-  id: number; at: string; kind: 'processed'; itemId: string | null; read: boolean;
+  id: number; at: string; kind: 'processed' | 'reminder'; itemId: string | null; read: boolean;
+  /** On a `reminder`: a policy or a warranty about to end, and the page that shows it. */
+  reminder?: { what: 'policy' | 'warranty'; name: string; date: string; url: string };
   data: {
     vendor: string | null; docType: string | null; docNumber: string | null; total: number | null;
     currency: string | null; sent: boolean; storagePath: string | null;
@@ -37,9 +39,50 @@ export interface Item {
   reason: Reason | null; fields: ExtractedFields | null; provenance: 'recipe' | 'ai' | 'manual' | null;
   vendorKey: string | null; recipeFailed: boolean; storagePath: string | null; accountingRef: string | null;
   accountingMode: string | null; attempts: number; createdAt: string; updatedAt: string;
+  /** Business or private; `spaceOverride` is the owner's own choice for this document (null: it follows the vendor). */
+  space: Space; spaceOverride: Space | null; kind: DocKind;
   /** Lists only: the document's text was extracted (a recipe can be written from it). */
   hasText?: boolean;
   email?: ItemEmail | null;
+}
+/** PUT /items/:id/space: what moving the document did. */
+export interface SpaceResult {
+  item: Item; moved: boolean; oldCopy: 'removed' | 'not_found' | 'left' | 'none'; sentBefore: boolean; resend: boolean;
+}
+/** Something the owner bought ("my things"); `space`/`hasPdf`/`category` come from its document, when it has one. */
+export interface Thing {
+  id: number; itemId: string | null; name: string; model: string | null; store: string | null;
+  purchasedAt: string | null; price: number | null; currency: string | null; warrantyUntil: string | null;
+  notes: string | null; source: 'auto' | 'manual'; createdAt: string; updatedAt: string;
+  space: Space | null; hasPdf: boolean; category: string | null;
+}
+export type ThingFields = Pick<Thing, 'name' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes'>;
+export type PolicySubject = 'car' | 'home' | 'health' | 'life' | 'travel' | 'business' | 'other';
+/** One insurance policy period; a renewal is another policy of the same subject. */
+export interface Policy {
+  id: number; itemId: string | null; subject: PolicySubject; name: string; insurer: string | null;
+  policyNumber: string | null; startsAt: string | null; endsAt: string | null; premium: number | null;
+  premiumPeriod: 'year' | 'month' | null; currency: string | null; notes: string | null;
+  source: 'auto' | 'manual'; createdAt: string; updatedAt: string; hasPdf: boolean;
+  /** Made from a paper the AI has not read yet. */
+  aiPending: boolean;
+}
+export type PolicyFields = Pick<Policy, 'subject' | 'name' | 'insurer' | 'policyNumber' | 'startsAt' | 'endsAt' | 'premium' | 'premiumPeriod' | 'currency' | 'notes'>;
+/** A period of documents for the accountant (dates as YYYY-MM-DD, both included). */
+export interface Period { from: string; to: string }
+export interface AccountantPreset extends Period { key: 'prev_vat' | 'cur_vat' | 'this_year' | 'last_year'; label: string }
+export interface AccountantRow {
+  id: string; date: string; vendor: string | null; docNumber: string | null; category: string | null;
+  total: number | null; currency: string; fileName: string; late: boolean;
+}
+export interface CurrencyTotal { currency: string; count: number; net: number; vat: number; total: number }
+/** GET /accountant/preview: what a package for the period would hold. `pending`: documents of the period not filed yet. */
+export interface AccountantPreview { period: Period; label: string; rows: AccountantRow[]; totals: CurrencyTotal[]; late: number; pending: number }
+/** One package: a folder in the cloud with the PDFs and an Excel summary. `uploaded` of `count` while it is being filled. */
+export interface AccountantPackage {
+  id: number; createdAt: string; period: Period; label: string; folder: string; status: 'building' | 'ready' | 'failed';
+  error: string | null; summaryPath: string | null; finishedAt: string | null;
+  count: number; uploaded: number; late: number; totals: CurrencyTotal[]; running: boolean;
 }
 /** Calls and tokens over some AI calls; `unknownCalls` reported no token counts (SSH agent). */
 export interface AiUsageTotals { calls: number; inputTokens: number; outputTokens: number; unknownCalls: number }
@@ -57,6 +100,10 @@ export interface ItemEvent { at: string; from: string | null; to: string; note: 
 export type ItemDetail = Item & {
   events: ItemEvent[]; emailMode: 'ongoing' | 'backfill' | 'manual' | null; hasText: boolean; aiUsage: AiUsageTotals;
   email: ItemEmail | null;
+  /** The entry this document has in "my things" (hidden: the owner removed it). */
+  thing: { id: number; hidden: boolean } | null;
+  /** The same for the insurance page. */
+  policy: { id: number; hidden: boolean } | null;
 };
 
 export type VendorStatus = 'business' | 'personal' | 'ignored' | 'unreviewed';
@@ -208,18 +255,24 @@ export const api = {
   setUserDisabled: (id: string, disabled: boolean) => send<void>('POST', `/api/admin/users/${enc(id)}/disabled`, { disabled }),
   /** `quiet`: the periodic refresh, without the loading bar. */
   summary: (quiet = false) => get<Summary>('/api/summary', quiet),
-  stats: (year?: number) => get<Stats>(`/api/stats${year ? `?year=${year}` : ''}`),
+  stats: (year?: number, space?: Space) => {
+    const p = new URLSearchParams();
+    if (year) p.set('year', String(year));
+    if (space) p.set('space', space);
+    return get<Stats>(`/api/stats${p.size ? `?${p}` : ''}`);
+  },
   runWorker: () => send<Summary>('POST', '/api/worker/run'),
 
   items: (q: {
     state?: ItemState; q?: string; worth?: boolean; vendor?: string; limit?: number; offset?: number;
-    category?: string; year?: number; filed?: boolean; hideClosed?: boolean; sort?: ItemSort; dir?: 'asc' | 'desc';
+    category?: string; year?: number; filed?: boolean; hideClosed?: boolean; sort?: ItemSort; dir?: 'asc' | 'desc'; space?: Space;
   } = {}) => {
     const p = new URLSearchParams();
     if (q.state) p.set('state', q.state);
     if (q.category) p.set('category', q.category);
     if (q.year) p.set('year', String(q.year));
     if (q.filed) p.set('filed', '1');
+    if (q.space) p.set('space', q.space);
     if (q.hideClosed) p.set('hideClosed', '1');
     if (q.sort) p.set('sort', q.sort);
     if (q.dir) p.set('dir', q.dir);
@@ -234,6 +287,8 @@ export const api = {
   pdfUrl: (id: string) => `/api/items/${enc(id)}/pdf`,
   saveFields: (id: string, patch: Partial<ExtractedFields>) =>
     send<{ item: Item; valid: boolean; problems: Reason[] }>('PUT', `/api/items/${enc(id)}/fields`, patch),
+  /** Moves the document to the business or the private side (a filed one moves folder too). */
+  setSpace: (id: string, space: Space) => send<SpaceResult>('PUT', `/api/items/${enc(id)}/space`, { space }),
   retry: (id: string) => send<Item & { refetched?: number }>('POST', `/api/items/${enc(id)}/retry`),
   /** The web links in an item's email, for one whose document the collector could not get. */
   emailLinks: (id: string) => get<{ links: EmailLink[]; canRender: boolean }>(`/api/items/${enc(id)}/links`),
@@ -288,6 +343,22 @@ export const api = {
     send<{ check: RecipeCheck; text: string }>('POST', `/api/vendors/${enc(key)}/recipe/test`, { itemId, recipe }),
   setAiAlways: (key: string, value: boolean) => send<{ ok: true; reapplied: Reapplied }>('PUT', `/api/vendors/${enc(key)}/ai-always`, { value }),
 
+  things: (quiet = false) => get<{ things: Thing[] }>('/api/things', quiet),
+  addThingFromItem: (itemId: string) => send<Thing>('POST', '/api/things', { itemId }),
+  addThing: (f: Partial<ThingFields> & { name: string }) => send<Thing>('POST', '/api/things', f),
+  saveThing: (id: number, f: Partial<ThingFields>) => send<Thing>('PUT', `/api/things/${id}`, f),
+  removeThing: (id: number) => del<{ ok: true }>(`/api/things/${id}`),
+  policies: (quiet = false) => get<{ policies: Policy[] }>('/api/policies', quiet),
+  addPolicyFromItem: (itemId: string) => send<Policy>('POST', '/api/policies', { itemId }),
+  addPolicy: (f: PolicyFields) => send<Policy>('POST', '/api/policies', f),
+  savePolicy: (id: number, f: Partial<PolicyFields>) => send<Policy>('PUT', `/api/policies/${id}`, f),
+  removePolicy: (id: number) => del<{ ok: true }>(`/api/policies/${id}`),
+  accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),
+  accountantPreview: (p: Period) => get<AccountantPreview>(`/api/accountant/preview?from=${p.from}&to=${p.to}`),
+  /** 202: the folder is filled in the background; poll `accountant()` while a package is `running`. */
+  createPackage: (p: Period) => send<AccountantPackage>('POST', '/api/accountant/packages', { from: p.from, to: p.to }),
+  retryPackage: (id: number) => send<AccountantPackage>('POST', `/api/accountant/packages/${id}/retry`),
+  deletePackage: (id: number) => del<{ ok: true }>(`/api/accountant/packages/${id}`),
   backfill: (quiet = false) => get<BackfillStatus>('/api/backfill', quiet),
   /** 202: the run continues in the background; 409 backfill_running if one is already going. */
   startBackfill: () => send<{ started: true }>('POST', '/api/backfill/start'),

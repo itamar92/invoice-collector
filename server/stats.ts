@@ -1,4 +1,6 @@
 import { getDb } from './db.js';
+import { SPACE_SQL } from './core/items.js';
+import type { Space } from './core/types.js';
 import { getSettings } from './settings.js';
 
 export interface CategoryStat { category: string | null; count: number; total: number }
@@ -23,9 +25,10 @@ const DATE = `COALESCE(json_extract(fields_json, '$.issueDate'), created_at)`;
 const FILED = `state IN ('stored', 'done')`;
 const round = (n: number) => Math.round(n * 100) / 100;
 
-/** How many filed documents went to each category in a year, and how they spread over its months. */
-export function stats(year: number): Stats {
+/** How many filed documents went to each category in a year, and how they spread over its months; `space` narrows it to one side. */
+export function stats(year: number, space?: Space): Stats {
   const db = getDb();
+  const where = space ? `${FILED} AND ${SPACE_SQL} = '${space === 'private' ? 'private' : 'business'}'` : FILED;
   const currency = getSettings().currency;
   const rows = db.prepare(`
     SELECT json_extract(fields_json, '$.category') AS category,
@@ -34,7 +37,7 @@ export function stats(year: number): Stats {
            COUNT(*) AS count,
            COALESCE(SUM(json_extract(fields_json, '$.total')), 0) AS total
     FROM items
-    WHERE ${FILED} AND substr(${DATE}, 1, 4) = ?
+    WHERE ${where} AND substr(${DATE}, 1, 4) = ?
     GROUP BY 1, 2, 3
   `).all(currency, String(year)) as { category: string | null; currency: string; month: number; count: number; total: number }[];
 
@@ -57,7 +60,7 @@ export function stats(year: number): Stats {
     count += r.count; total += amount;
   }
 
-  const years = (db.prepare(`SELECT DISTINCT CAST(substr(${DATE}, 1, 4) AS INTEGER) FROM items WHERE ${FILED}`).pluck().all() as number[])
+  const years = (db.prepare(`SELECT DISTINCT CAST(substr(${DATE}, 1, 4) AS INTEGER) FROM items WHERE ${where}`).pluck().all() as number[])
     .filter((y) => Number.isInteger(y) && y > 0);
   return {
     year,

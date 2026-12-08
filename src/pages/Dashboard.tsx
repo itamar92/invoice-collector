@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Stats } from '../api.js';
-import { ButtonLink, Card, Dot, Empty, ErrorText, fmtMoney, Icon, inputCls, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
+import type { Space, Stats } from '../api.js';
+import { ButtonLink, Card, Dot, Empty, ErrorText, fmtMoney, inputCls, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
 import type { MessageKey } from '../i18n/he.js';
 import { t } from '../i18n/he.js';
 
@@ -12,7 +12,7 @@ const NONE = '\u0000none';
 interface Series { key: string; label: string; color: string; link: string; count: number; total: number }
 
 /** The filed documents of one category in one year, as counted here, on the invoices page. */
-const docsLink = (year: number, category: string | null) =>
+const docsLink = (year: number, category: string | null, space: Space | null) =>
   `/invoices?${new URLSearchParams({ filed: '1', year: String(year), category: category ?? '-' })}`;
 
 /**
@@ -20,7 +20,7 @@ const docsLink = (year: number, category: string | null) =>
  * list picks the slot, so a category keeps its colour whichever year is shown; categories not in the list take
  * the slots left free. Past sixteen categories the colours repeat.
  */
-function buildSeries(s: Stats, configured: string[]): { series: Series[]; keyOf: (category: string | null) => string } {
+function buildSeries(s: Stats, configured: string[], space: Space | null): { series: Series[]; keyOf: (category: string | null) => string } {
   const present = s.categories.filter((c) => c.category !== null).map((c) => c.category!);
   const slot = new Map<string, number>();
   for (const name of present) {
@@ -39,7 +39,7 @@ function buildSeries(s: Stats, configured: string[]): { series: Series[]; keyOf:
     key: keyOf(c.category), count: c.count, total: c.total,
     label: c.category === null ? t('dash.noCategory') : c.category,
     color: c.category === null ? 'var(--cat-none)' : `var(--cat-${slot.get(c.category)})`,
-    link: docsLink(s.year, c.category),
+    link: docsLink(s.year, c.category, space),
   }));
   series.sort((a, b) => Number(a.key === NONE) - Number(b.key === NONE) || b.count - a.count || a.label.localeCompare(b.label));
   return { series, keyOf };
@@ -113,10 +113,13 @@ export default function Dashboard() {
   useEffect(() => { void refreshSummary(); }, [refreshSummary]);
   const [year, setYear] = useState<number | undefined>(undefined);
   const [active, setActive] = useState<string | null>(null);
-  const load = useLoad(() => api.stats(year), [year]);
+  // Business and private apart (only while the private side is on); business first, as it was before the split.
+  const split = !!settings?.settings.privateSpace;
+  const space: Space | null = split ? 'business' : null;
+  const load = useLoad(() => api.stats(year, space ?? undefined), [year, space]);
   const s = load.data;
   const configured = settings!.settings.categories.map((c) => c.name);
-  const built = useMemo(() => (s ? buildSeries(s, configured) : null), [s, configured.join('\n')]);
+  const built = useMemo(() => (s ? buildSeries(s, configured, space) : null), [s, configured.join('\n'), space]);
   const series = built?.series ?? [];
   const topMonth = Math.max(1, ...(s?.months.map((m) => m.count) ?? []));
   const hover = (key: string) => ({ onMouseEnter: () => setActive(key), onMouseLeave: () => setActive(null) });

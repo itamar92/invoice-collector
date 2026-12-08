@@ -31,6 +31,15 @@ export interface ExtractedFields {
 
 export type Provenance = 'recipe' | 'ai' | 'manual';
 
+/** Which side of the owner's life a document belongs to. Private ones are filed apart and never sent to accounting. */
+export type Space = 'business' | 'private';
+export const SPACES: readonly Space[] = ['business', 'private'];
+/**
+ * What kind of paper a document is. Only an expense is filed today; a quote or an insurance paper is recognised
+ * and set aside, with its kind recorded for the pages that will list them.
+ */
+export type DocKind = 'expense' | 'quote' | 'insurance';
+
 export type ItemState =
   | 'queued' | 'waiting_ai' | 'needs_attention' | 'awaiting_vendor' | 'awaiting_backfill_approval'
   | 'ready' | 'stored' | 'done' | 'ignored' | 'dismissed';

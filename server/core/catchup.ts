@@ -30,7 +30,9 @@ export interface Lookup { find(f: ExtractedFields): Promise<MorningMatch> }
 /** Why an item is a candidate, or null when it is not one (sent, decided, or the pipeline would not send it). */
 function candidateWhy(item: Item, settings: Settings): CatchupWhy | null {
   if (item.state !== 'done' || item.accountingRef || !item.storagePath || !item.fields || !item.vendorKey) return null;
-  if (getVendor(item.vendorKey)?.status !== 'business') return null;
+  const status = getVendor(item.vendorKey)?.status;
+  // Business documents only: a business vendor's, or a personal vendor's document the owner moved to business.
+  if ((status !== 'business' && status !== 'personal') || item.space !== 'business') return null;
   if (!settings.categories.find((c) => c.name === item.fields!.category)?.sendToAccounting) return null;
   const notes = getDb().prepare('SELECT note FROM item_events WHERE item_id = ? AND note IS NOT NULL ORDER BY id')
     .pluck().all(item.id) as string[];

@@ -27,6 +27,8 @@ export async function resetData(gmail: GmailSource | null): Promise<ResetResult>
     const items = db.prepare('SELECT COUNT(*) FROM items').pluck().get() as number;
     const emails = db.prepare('SELECT COUNT(*) FROM emails').pluck().get() as number;
     db.exec(`
+      DELETE FROM accountant_package_items;
+      DELETE FROM accountant_packages;
       DELETE FROM item_events;
       DELETE FROM items;
       DELETE FROM missed;

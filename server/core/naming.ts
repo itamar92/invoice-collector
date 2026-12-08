@@ -1,4 +1,4 @@
-import { DOC_TYPE_HE, type ExtractedFields } from './types.js';
+import { DOC_TYPE_HE, type ExtractedFields, type Space } from './types.js';
 import type { Settings } from '../settings.js';
 
 const MAX_PART = 60;
@@ -18,10 +18,15 @@ function substitute(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? values[k] : m));
 }
 
+/** The base folder for a space: the private one when the private side is on and has its own folder. */
+export function rootFor(s: Pick<Settings, 'storageRoot' | 'privateSpace' | 'privateRoot'>, space: Space = 'business'): string {
+  return space === 'private' && s.privateSpace && (s.privateRoot ?? '').trim() !== '' ? s.privateRoot : s.storageRoot;
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isBad = (v: string) => v === '' || v === '.' || v === '..';
 
-function filenameValues(f: ExtractedFields, s: Settings): Record<string, string> {
+function filenameValues(f: ExtractedFields, s: Settings, space: Space): Record<string, string> {
   const currency = f.currency === null || f.currency === s.currency ? s.currencyLabel : f.currency;
   // description may legitimately be empty (collapsed later); every other part falls back to '-'
   const part = (v: string | null, allowEmpty = false) => {
@@ -37,16 +42,16 @@ function filenameValues(f: ExtractedFields, s: Settings): Record<string, string>
     category: part(f.category),
     amount: part(f.total === null ? null : formatAmount(f.total)),
     currency: part(currency),
-    root: part(s.storageRoot),
+    root: part(rootFor(s, space)),
   };
 }
 
-export function buildFilename(f: ExtractedFields, s: Settings): string {
-  const out = substitute(s.filenameTemplate, filenameValues(f, s)).replace(/_{2,}/g, '_');
+export function buildFilename(f: ExtractedFields, s: Settings, space: Space = 'business'): string {
+  const out = substitute(s.filenameTemplate, filenameValues(f, s, space)).replace(/_{2,}/g, '_');
   return `${out.replace(/_+$/, '')}.pdf`;
 }
 
-export function buildFolder(f: ExtractedFields, s: Settings): string {
+export function buildFolder(f: ExtractedFields, s: Settings, space: Space = 'business'): string {
   if (!f.issueDate || !DATE_RE.test(f.issueDate)) throw new Error('buildFolder: missing or malformed issueDate ({year})');
   if (!f.category) throw new Error('buildFolder: missing category');
   const raw: Record<string, string | null> = {
@@ -60,7 +65,7 @@ export function buildFolder(f: ExtractedFields, s: Settings): string {
     currency: f.currency === null || f.currency === s.currency ? s.currencyLabel : f.currency,
   };
   const used = new Set([...s.folderTemplate.matchAll(/\{(\w+)\}/g)].map((m) => m[1]));
-  const values: Record<string, string> = { root: s.storageRoot }; // configured path, not sanitized
+  const values: Record<string, string> = { root: rootFor(s, space) }; // configured path, not sanitized
   for (const k of used) {
     if (k === 'root' || !(k in raw)) continue;
     const c = sanitizePart(raw[k] ?? '');

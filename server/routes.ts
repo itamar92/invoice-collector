@@ -4,6 +4,7 @@ import { z, ZodError } from 'zod';
 import { AiOutputError, AiUnavailableError, aiWriteRecipe, getAiProvider } from './ai/provider.js';
 import type { AiProvider } from './ai/provider.js';
 import { emptyTotals, itemUsage, usageSummary } from './ai/usage.js';
+import { setInstanceSetting } from './accounts.js';
 import { currentUser, requireUser } from './auth.js';
 import {
   approveBackfill, BACKFILL_INTERRUPTED, backfillList, finishBackfill, skipBackfill, startBackfill,
@@ -21,25 +22,33 @@ import { withdrawShared } from './core/sharedRecipes.js';
 import { markedEmailIds, resetData } from './core/reset.js';
 import { suggestFilter } from './core/labelSuggest.js';
 import { suggestOwnTaxIds } from './core/notInvoice.js';
-import { reapplyVendorRecipe, reparseItem, setVendorDecision, vendorKeyFor } from './core/pipeline.js';
+import { changeItemSpace, processItem, reapplyVendorRecipe, reparseItem, setVendorDecision, SpaceChangeError, vendorKeyFor } from './core/pipeline.js';
 import { checkRecipe, compileRecipe, RecipeError } from './core/recipe.js';
 import {
   getActiveRecipe, getVendor, listVendors, publishOwnRecipes, recipeHistory, saveRecipe, setVendorCategory, setVendorStatus, upsertVendor,
 } from './core/recipeStore.js';
 import type { Item } from './core/items.js';
-import { FolderConflictError, FolderNotFoundError } from './core/types.js';
+import { FolderConflictError, FolderNotFoundError, TransientError } from './core/types.js';
 import type { Deps, ExtractedFields, ItemState } from './core/types.js';
 import { validateFields } from './core/validate.js';
 import { currentTenantId, getDb } from './db.js';
 import { detectMorningModes, fetchMorningClassifications, MorningDrafts, MorningLookup, type MorningClassification } from './destinations/morning.js';
 import { approveDraft, ApproveError, matchDrafts, type DraftsSource } from './core/drafts.js';
+import {
+  buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
+} from './core/accountant.js';
+import { addThing, addThingFromItem, listThings, removeThing, syncThings, thingOfItem, updateThing } from './core/things.js';
+import {
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, removePolicy, syncPolicies, updatePolicy,
+} from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
 import { chooseStorage } from './destinations/storage.js';
 import { getSecret, secretStatus, SECRET_KEYS, setSecret } from './secrets.js';
 import { stats } from './stats.js';
 import { sanitizeError, summary, WORTH_WHERE, worthSince } from './summary.js';
 import type { SecretKey } from './secrets.js';
-import { getSettings, updateSettings } from './settings.js';
+import { categoriesFor, getSettings, updateSettings, withPrivateCategories } from './settings.js';
+import { IL_PRIVATE_CATEGORIES } from './defaults/il.js';
 import type { Settings } from './settings.js';
 import type { GmailSource } from './sources/gmail.js';
 import { emailLinksOf, refetchItem } from './sources/gmail.js';
@@ -120,13 +129,17 @@ const ListQuery = z.object({
   filed: z.enum(['1']).optional(),
   /** Leave out ignored and dismissed (rejected) documents. Ignored when `state` is given. */
   hideClosed: z.enum(['1']).optional(),
+  space: z.enum(['business', 'private']).optional(),
   sort: z.enum(ITEM_SORTS).optional(),
   dir: z.enum(['asc', 'desc']).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
 
-const StatsQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
+const StatsQuery = z.object({
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+  space: z.enum(['business', 'private']).optional(),
+});
 
 const Ids = z.object({ ids: z.array(z.string().min(1)).max(1000) }).strict();
 /** Catch-up check and send run in small batches so each request stays short; the page sends batch after batch. */
@@ -159,6 +172,7 @@ const SettingsPatch = z.object({
   filenameTemplate: z.string().min(1),
   categories: z.array(z.object({
     name: z.string().min(1), sendToAccounting: z.boolean(), accountingClassification: z.string().optional(),
+    private: z.boolean().optional(), things: z.boolean().optional(),
   }).strict()),
   ai: z.object({
     mode: z.enum(['anthropic', 'openai', 'gemini', 'ssh', 'none']),
@@ -182,7 +196,23 @@ const SettingsPatch = z.object({
   ownTaxIds: z.array(z.string().trim().regex(/^\d{8,9}$/)).max(5),
   autoApproveVendors: z.boolean(),
   storageInbox: z.boolean(),
+  privateSpace: z.boolean(),
+  privateRoot: z.string().max(500),
+  accountant: z.object({
+    enabled: z.boolean(),
+    name: z.string().trim().max(100),
+    email: z.string().trim().max(200).regex(/^([^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+)?$/),
+    folder: z.string().trim().min(1).max(100).regex(/^[^/\\]+$/),
+    link: z.string().trim().max(500).regex(/^(https:\/\/[^\s]+)?$/),
+  }).strict(),
 }).partial().strict();
+
+const PeriodQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+}).strict().refine(isPeriod, 'bad period');
+/** Accountant packages being filled right now, by tenant and package id. */
+const packageJobs = new Map<string, Promise<void>>();
+export const packageJobsDone = async (): Promise<void> => { await Promise.all([...packageJobs.values()]); };
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown): RequestHandler =>
   (req, res, next) => { Promise.resolve().then(() => fn(req, res)).catch(next); };
@@ -236,7 +266,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
 
   r.get('/stats', wrap((req, res) => {
     const q = parse(StatsQuery, req.query);
-    res.json(stats(q.year ?? clock().getFullYear()));
+    res.json(stats(q.year ?? clock().getFullYear(), q.space));
   }));
 
   r.post('/worker/run', wrap(async (_req, res) => {
@@ -258,7 +288,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
       : null;
     const filter = {
       state: q.state ?? (q.filed ? ['stored', 'done'] as ItemState[] : undefined), q: q.q || undefined, vendorKey: q.vendor,
-      category: q.category === '-' ? null : q.category, year: q.year, sort: q.sort, dir: q.dir,
+      category: q.category === '-' ? null : q.category, year: q.year, sort: q.sort, dir: q.dir, space: q.space,
       excludeState: q.hideClosed && !q.state ? ['ignored', 'dismissed'] as ItemState[] : undefined,
     };
     const items = (worthIds
@@ -285,7 +315,8 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const { text, ...rest } = item;
     res.json({
       ...rest, hasText: !!text?.trim(), events: eventsOf(item.id), emailMode: getEmail(item.messageId)?.mode ?? null,
-      aiUsage: itemUsage(item.id), email: emailOf(item.messageId),
+      aiUsage: itemUsage(item.id), email: emailOf(item.messageId), thing: thingOfItem(item.id),
+      policy: policyOfItem(item.id),
     });
   }));
 
@@ -330,7 +361,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const processed = PROCESSED.includes(item.state);
     if (!EDITABLE.includes(item.state) && !processed) throw new HttpError(409, 'item_not_editable');
     if (Object.keys(patch).length === 0) throw new HttpError(400, 'empty_patch');
-    if (patch.category && !getSettings().categories.some((c) => c.name === patch.category)) {
+    if (patch.category && !categoriesFor(getSettings(), null).some((c) => c.name === patch.category)) {
       throw new HttpError(400, 'unknown_category');
     }
     const empty: ExtractedFields = {
@@ -407,6 +438,27 @@ export function apiRouter(ctx: ApiContext): express.Router {
       transition(item.id, to, undefined, 'manual_retry');
     })(); // the worker picks it up on its next tick
     res.json(getItem(item.id));
+  }));
+
+  // The owner moves one document to the business or the private side (whatever its vendor is). A filed document
+  // moves to the other side's folder; see changeItemSpace for what happens with accounting.
+  r.put('/items/:id/space', wrap(async (req, res) => {
+    const { space } = parse(z.object({ space: z.enum(['business', 'private']) }).strict(), req.body);
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    if (item.state === 'dismissed' || item.state === 'ignored') throw new HttpError(409, 'item_already_final');
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected: fine unless a file has to move */ }
+    let r: Awaited<ReturnType<typeof changeItemSpace>>;
+    try { r = await changeItemSpace(item.id, space, deps, getSettings()); } catch (e) {
+      if (e instanceof SpaceChangeError) throw new HttpError(e.code === 'not_connected' ? 503 : 409, `space_${e.code}`);
+      if (e instanceof TransientError) throw new HttpError(502, 'storage_unavailable');
+      if ((e as Error).name === 'SqliteError') throw e;
+      throw new HttpError(502, 'storage_unavailable');
+    }
+    // Now business and never sent: the accounting step runs right away when connected (else on the next tick).
+    if (r.resend && deps) await processItem(item.id, deps);
+    res.json({ item: getItem(item.id)!, ...r });
   }));
 
   // ---- An email whose document the collector could not get (its link opened a web page, or none was found) ----
@@ -657,7 +709,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const vendor = getVendor(key);
     if (!vendor) throw notFound('vendor');
     if (body.defaultCategory) {
-      if (!getSettings().categories.some((c) => c.name === body.defaultCategory)) {
+      if (!categoriesFor(getSettings(), null).some((c) => c.name === body.defaultCategory)) {
         throw new HttpError(400, 'unknown_category');
       }
     }
@@ -824,6 +876,134 @@ export function apiRouter(ctx: ApiContext): express.Router {
     res.json({ dismissed: finishBackfill() });
   }));
 
+  // ---------- my things ----------
+  const optText = (max: number) => z.string().trim().max(max).nullable().transform((v) => v || null);
+  const optDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable();
+  const ThingFields = z.object({
+    name: z.string().trim().min(1).max(200), model: optText(200), store: optText(200), purchasedAt: optDate,
+    price: z.number().min(0).max(1e9).nullable(), currency: z.string().trim().min(1).max(10).nullable(),
+    warrantyUntil: optDate, notes: optText(2000),
+  }).strict();
+  const thingId = (req: Request) => {
+    const id = Number(param(req, 'id'));
+    if (!Number.isInteger(id)) throw notFound('thing');
+    return id;
+  };
+  // Listing also picks up newly filed documents of the "things" categories.
+  r.get('/things', wrap((_req, res) => {
+    syncThings(getSettings(), clock());
+    res.json({ things: listThings() });
+  }));
+  // From a document ({ itemId }), or typed in with no document ({ name, ... }).
+  r.post('/things', wrap((req, res) => {
+    if (req.body && typeof req.body === 'object' && 'itemId' in req.body) {
+      const { itemId } = parse(z.object({ itemId: z.string().min(1).max(200) }).strict(), req.body);
+      const thing = addThingFromItem(itemId, getSettings(), clock());
+      if (!thing) throw notFound('item');
+      res.json(thing);
+      return;
+    }
+    const body = parse(ThingFields.partial().required({ name: true }), req.body);
+    res.json(addThing(body, clock()));
+  }));
+  r.put('/things/:id', wrap((req, res) => {
+    const thing = updateThing(thingId(req), parse(ThingFields.partial(), req.body), clock());
+    if (!thing) throw notFound('thing');
+    res.json(thing);
+  }));
+  r.delete('/things/:id', wrap((req, res) => {
+    if (!removeThing(thingId(req), clock())) throw notFound('thing');
+    res.json({ ok: true });
+  }));
+
+  // ---------- insurance policies ----------
+  const PolicyFields = z.object({
+    subject: z.enum(POLICY_SUBJECTS), name: z.string().trim().min(1).max(200), insurer: optText(200), policyNumber: optText(60),
+    startsAt: optDate, endsAt: optDate, premium: z.number().min(0).max(1e9).nullable(),
+    premiumPeriod: z.enum(['year', 'month']).nullable(), currency: z.string().trim().min(1).max(10).nullable(), notes: optText(2000),
+  }).strict();
+  const policyId = (req: Request) => {
+    const id = Number(param(req, 'id'));
+    if (!Number.isInteger(id)) throw notFound('policy');
+    return id;
+  };
+  // Listing also picks up insurance papers that arrived since.
+  r.get('/policies', wrap((_req, res) => {
+    syncPolicies(getSettings(), clock());
+    res.json({ policies: listPolicies() });
+  }));
+  r.post('/policies', wrap((req, res) => {
+    if (req.body && typeof req.body === 'object' && 'itemId' in req.body) {
+      const { itemId } = parse(z.object({ itemId: z.string().min(1).max(200) }).strict(), req.body);
+      const policy = addPolicyFromItem(itemId, getSettings(), clock());
+      if (!policy) throw notFound('item');
+      res.json(policy);
+      return;
+    }
+    res.json(addPolicy(parse(PolicyFields.partial().required({ subject: true, name: true }), req.body), clock()));
+  }));
+  r.put('/policies/:id', wrap((req, res) => {
+    const policy = updatePolicy(policyId(req), parse(PolicyFields.partial(), req.body), clock());
+    if (!policy) throw notFound('policy');
+    res.json(policy);
+  }));
+  r.delete('/policies/:id', wrap((req, res) => {
+    if (!removePolicy(policyId(req), clock())) throw notFound('policy');
+    res.json({ ok: true });
+  }));
+
+  // ---------- accountant packages ----------
+  const packageKey = (id: number) => `${jobKey()}:${id}`;
+  const packageOut = (id: number) => {
+    const p = getPackage(id, getSettings());
+    return p && { ...p, error: sanitizeError(p.error), running: packageJobs.has(packageKey(id)) };
+  };
+  /** Fills the package's cloud folder in the background; GET /accountant shows how far it got. */
+  const launchPackage = (id: number, deps: Deps) => {
+    const key = packageKey(id);
+    const job = buildPackage(id, deps)
+      .catch((e: unknown) => { console.error('accountant package failed:', e instanceof Error ? e.message : 'error'); })
+      .finally(() => { packageJobs.delete(key); });
+    packageJobs.set(key, job);
+  };
+  r.get('/accountant', wrap((_req, res) => {
+    const s = getSettings();
+    res.json({ presets: periodPresets(clock(), s.timezone), packages: listPackages(s).map((p) => packageOut(p.id)) });
+  }));
+  r.get('/accountant/preview', wrap((req, res) => {
+    res.json(previewPackage(parse(PeriodQuery, req.query), getSettings()));
+  }));
+  // Copies every PDF and writes the Excel: answers 202 at once and runs in the background.
+  r.post('/accountant/packages', wrap((req, res) => {
+    const period = parse(PeriodQuery, req.body);
+    const { deps } = live();
+    let id: number;
+    try {
+      id = createPackage(period, deps.settings, clock());
+    } catch (e) {
+      if (e instanceof EmptyPackageError) throw new HttpError(409, 'accountant_nothing_to_send');
+      throw e;
+    }
+    launchPackage(id, deps);
+    res.status(202).json(packageOut(id));
+  }));
+  r.post('/accountant/packages/:id/retry', wrap((req, res) => {
+    const id = Number(param(req, 'id'));
+    const p = Number.isInteger(id) ? getPackage(id, getSettings()) : null;
+    if (!p) throw new HttpError(404, 'not_found');
+    if (packageJobs.has(packageKey(id))) throw new HttpError(409, 'accountant_running');
+    if (p.status === 'ready') throw new HttpError(409, 'accountant_ready');
+    launchPackage(id, live().deps);
+    res.status(202).json(packageOut(id));
+  }));
+  // Forgets the package so its documents can be sent again; the folder in the cloud stays.
+  r.delete('/accountant/packages/:id', wrap((req, res) => {
+    const id = Number(param(req, 'id'));
+    if (packageJobs.has(packageKey(id))) throw new HttpError(409, 'accountant_running');
+    if (!Number.isInteger(id) || !deletePackage(id)) throw new HttpError(404, 'not_found');
+    res.json({ ok: true });
+  }));
+
   // Wipes every document and email (a test run's leftovers) so the first import can run again. Gmail's done label
   // comes off first; if Gmail fails, nothing is deleted. The body must say so explicitly, against stray calls.
   r.post('/reset-data', wrap(async (req, res) => {
@@ -944,11 +1124,18 @@ export function apiRouter(ctx: ApiContext): express.Router {
     if (patch.ai?.mode === 'ssh' && !currentUser(res)?.isAdmin) throw new HttpError(403, 'ssh_owner_only');
     // One cloud at a time: switching disconnects the other (its token is deleted).
     if (storageProvider !== undefined) chooseStorage(storageProvider);
+    // The shared bot's address is the owner's to set, and it applies to every user of the server.
+    if (patch.telegramRelayUrl !== undefined && !currentUser(res)?.isAdmin) throw new HttpError(403, 'owner_only');
     // The stored credential belongs to the hub it was issued by: never carry it over to another address.
     if (patch.telegramRelayUrl !== undefined && patch.telegramRelayUrl !== getSettings().telegramRelayUrl) {
       setSecret('telegram_relay_auth', null);
     }
+    if (patch.telegramRelayUrl !== undefined) setInstanceSetting('telegramRelayUrl', patch.telegramRelayUrl);
     const sharing = patch.shareRecipes !== undefined && patch.shareRecipes !== getSettings().shareRecipes ? patch.shareRecipes : null;
+    // Private side turned on: it gets its starter categories, unless the owner already has private ones.
+    if (patch.privateSpace === true && !getSettings().privateSpace) {
+      patch.categories = withPrivateCategories(patch.categories ?? getSettings().categories, IL_PRIVATE_CATEGORIES);
+    }
     const updated = updateSettings(patch as Partial<Settings>);
     // Turning sharing off withdraws what this user shared; turning it on offers their recipes again.
     if (sharing === false) withdrawShared();

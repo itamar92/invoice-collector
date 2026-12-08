@@ -7,9 +7,13 @@ import type { Me, SettingsResponse, Summary } from './api.js';
 import { AppContext, Button, ErrorText, Loading } from './components/ui.js';
 import { setCloudName, t } from './i18n/he.js';
 import Layout from './Layout.js';
+import Accountant from './pages/Accountant.js';
 import Attention from './pages/Attention.js';
 import Backfill from './pages/Backfill.js';
 import Dashboard from './pages/Dashboard.js';
+import Insurance from './pages/Insurance.js';
+import PrivateHome from './pages/PrivateHome.js';
+import Things from './pages/Things.js';
 import MorningCatchup from './pages/MorningCatchup.js';
 import MorningDrafts from './pages/MorningDrafts.js';
 import Invoices from './pages/Invoices.js';
@@ -18,7 +22,7 @@ import Invite from './pages/Invite.js';
 import Legal from './pages/Legal.js';
 import Login from './pages/Login.js';
 import Missed from './pages/Missed.js';
-import Settings from './pages/Settings.js';
+import Settings, { SettingsGroup } from './pages/Settings.js';
 import Setup from './pages/Setup.js';
 import Vendors from './pages/Vendors.js';
 
@@ -95,9 +99,15 @@ function App() {
           <Route path="backfill" element={page(<Backfill />)} />
           <Route path="morning" element={page(<MorningCatchup />)} />
           <Route path="morning-drafts" element={page(<MorningDrafts />)} />
+          <Route path="private" element={page(<PrivateHome />)} />
+          <Route path="private/things" element={page(<Things />)} />
+          <Route path="private/insurance" element={page(<Insurance />)} />
+          <Route path="private/docs" element={page(<Invoices space="private" />)} />
+          <Route path="accountant" element={page(<Accountant />)} />
           <Route path="vendors" element={page(<Vendors />)} />
           <Route path="missed" element={page(<Missed />)} />
           <Route path="settings" element={page(<Settings />)} />
+          <Route path="settings/:group" element={page(<SettingsGroup />)} />
           <Route path="login" element={<Navigate to="/" replace />} />
           <Route path="invite/:token" element={<Navigate to="/" replace />} />
           <Route path="*" element={page(<Navigate to="/attention" replace />)} />

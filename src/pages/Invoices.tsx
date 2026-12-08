@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Item, ItemSort, ItemState } from '../api.js';
+import type { Item, ItemSort, ItemState, Space } from '../api.js';
 import {
   Avatar, Button, EmailLine, Empty, ErrorText, Icon, fmtDate, fmtMoney, inputCls, itemTitle, Loading, Notice, PageTitle, reasonLabel, rowCls,
   StateBadge, stateLabel, useAction, useApp, useLoad,
@@ -19,7 +19,8 @@ const SORTS: ItemSort[] = ['vendor', 'category', 'state', 'date', 'total'];
 /** First click on a column: names A→Z, dates and amounts largest/newest first. */
 const FIRST_DIR: Record<ItemSort, 'asc' | 'desc'> = { vendor: 'asc', category: 'asc', state: 'asc', date: 'desc', total: 'desc' };
 
-export default function Invoices() {
+/** Every document of one side: business by default; the private side shows its own list with `space="private"`. */
+export default function Invoices({ space: side = 'business' }: { space?: Space }) {
   const [params, setParams] = useSearchParams();
   const state = (params.get('state') as ItemState | null) || undefined;
   const q = params.get('q') ?? '';
@@ -47,11 +48,14 @@ export default function Invoices() {
   const [ignoreVendors, setIgnoreVendors] = useState(false);
   const [outcome, setOutcome] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const removing = useAction();
-  const { refreshSummary } = useApp();
+  const { refreshSummary, settings } = useApp();
+  // Business and private apart: only while the private side is on.
+  const split = !!settings?.settings.privateSpace;
+  const space: Space | undefined = split ? side : undefined;
 
   const list = useLoad(
-    () => api.items({ state, q: q || undefined, category, year, filed, hideClosed: hiding, sort, dir, limit: PAGE, offset: page * PAGE }),
-    [state, q, category, year, filed, hiding, sort, dir, page],
+    () => api.items({ state, q: q || undefined, category, year, filed, hideClosed: hiding, sort, dir, space, limit: PAGE, offset: page * PAGE }),
+    [state, q, category, year, filed, hiding, sort, dir, space, page],
   );
   const set = (patch: Record<string, string | null>) => {
     const n = new URLSearchParams(params);
@@ -105,7 +109,7 @@ export default function Invoices() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <PageTitle>{t('invoices.title')}</PageTitle>
+        <PageTitle>{t(space === 'private' ? 'nav.privateDocs' : 'invoices.title')}</PageTitle>
         <div className="flex flex-wrap items-center gap-2">
         <Button variant={hideClosed ? 'secondary' : 'ghost'} aria-pressed={hideClosed} disabled={!!state} onClick={toggleHide}
           title={state ? t('invoices.hideClosedOff') : undefined}>
@@ -158,7 +162,9 @@ export default function Invoices() {
                       : <Avatar name={itemTitle(i)} />}
                   </span>
                   <span className="col-start-2 row-start-1 min-w-0">
-                    <span className="block truncate font-medium">{itemTitle(i)}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{itemTitle(i)}</span>
+                    </span>
                     <EmailLine item={i} />
                   </span>
                   <span className="hidden min-w-0 truncate text-sm md:col-start-3 md:row-start-1 md:block">{i.fields?.category ?? <span className="text-idle">—</span>}</span>

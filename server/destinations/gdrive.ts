@@ -62,10 +62,12 @@ export class GoogleDriveStorage implements StorageDestination {
     const parent = await this.folderId(segs, true);
     if (await this.findChild(parent!, filename, false)) return { path, existed: true };
     const boundary = `ic_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
-    const meta = JSON.stringify({ name: filename, parents: [parent], mimeType: 'application/pdf' });
+    // PDFs, except the accountant package's Excel summary.
+    const mime = /\.xlsx$/i.test(filename) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf';
+    const meta = JSON.stringify({ name: filename, parents: [parent], mimeType: mime });
     const body = Buffer.concat([
       Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`
-        + `--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+        + `--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`, 'utf8'),
       pdf,
       Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
     ]);

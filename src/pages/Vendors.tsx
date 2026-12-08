@@ -154,7 +154,9 @@ function RecipeEditor({ vendor }: { vendor: Vendor }) {
   );
 }
 
-function VendorRow({ vendor, categories, onChange }: { vendor: Vendor; categories: string[]; onChange: (v: Vendor) => void }) {
+function VendorRow({ vendor, categories: all, privateNames, onChange }: { vendor: Vendor; categories: string[]; privateNames: Set<string>; onChange: (v: Vendor) => void }) {
+  // A private category is a default only for a private (personal) vendor.
+  const categories = vendor.status === 'personal' ? all : all.filter((c) => !privateNames.has(c));
   const [open, setOpen] = useState(false);
   const act = useAction();
   const { refreshSummary } = useApp();
@@ -207,7 +209,9 @@ const NO_CATEGORY = '-';
 export default function Vendors() {
   const { settings } = useApp();
   const list = useLoad(() => api.vendors());
-  const categories = settings!.settings.categories.map((c) => c.name);
+  // Private categories exist only while the private side is on.
+  const categories = settings!.settings.categories.filter((c) => !c.private || settings!.settings.privateSpace).map((c) => c.name);
+  const privateNames = useMemo(() => new Set(settings!.settings.categories.filter((c) => c.private).map((c) => c.name)), [settings]);
   const replace = (v: Vendor) => list.setData((list.data ?? []).map((x) => (x.key === v.key ? v : x)));
 
   // Filters live in the URL, so going back from a vendor's documents keeps them.
@@ -271,7 +275,7 @@ export default function Vendors() {
           <>
             {filtering && <p className="text-xs text-muted">{t('vendors.shown', { n: shown.length, total: all.length })}</p>}
             <ul>
-              {shown.map((v) => <VendorRow key={v.key} vendor={v} categories={categories} onChange={replace} />)}
+              {shown.map((v) => <VendorRow key={v.key} vendor={v} categories={categories} privateNames={privateNames} onChange={replace} />)}
             </ul>
           </>
         )}

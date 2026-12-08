@@ -1,10 +1,10 @@
 import { getDb } from '../db.js';
-import { getSettings, type Settings } from '../settings.js';
-import { AiUnavailableError, aiExtract, aiWriteRecipe } from '../ai/provider.js';
+import { categoriesFor, getSettings, type Settings } from '../settings.js';
+import { AiUnavailableError, aiExtractWithKind, aiWriteRecipe, type PaperKind } from '../ai/provider.js';
 import { findInvoiceForReceipt, findReceiptsForInvoice, markReceiptFor, findReceiptForSentInvoice, sha256 } from './dedupe.js';
 import {
-  getEmail, getItem, getItemPdf, isUploadId, noteItem, setItemFields, setItemText, setItemVendor, transition, transitionIf,
-  updateItem,
+  getEmail, getItem, getItemPdf, isUploadId, noteItem, setItemFields, setItemKind, setItemSpace, setItemText, setItemVendor,
+  transition, transitionIf, updateItem,
   type Item,
 } from './items.js';
 import { buildFilename, buildFolder } from './naming.js';
@@ -14,7 +14,7 @@ import { PdfError, extractPdfText } from './pdfText.js';
 import { matchesRecipe, runRecipe, type Recipe } from './recipe.js';
 import { adoptSharedRecipe, findRecipe, getActiveRecipe, getVendor, saveRecipe, setVendorStatus, upsertVendor, type VendorStatus } from './recipeStore.js';
 import { TransientError } from './types.js';
-import type { Deps, ExtractedFields, ItemState, Provenance, Reason } from './types.js';
+import type { Deps, ExtractedFields, ItemState, Provenance, Reason, Space, StorageDestination } from './types.js';
 import { validateFields, type Problem } from './validate.js';
 
 /** Storage/accounting transient failures allowed before the item goes to needs_attention. */
@@ -144,9 +144,9 @@ function readAgainWith(id: string, recipe: Recipe, settings: Settings, now: Date
   if (!matchesRecipe(recipe, sender, item.text)) return { outcome: 'no_match', problems: [] };
   const vendorKey = recipe.vendorKey;
   const today = localDate({ settings, now: () => now } as Deps);
-  const names = new Set(settings.categories.map((c) => c.name));
   const read = runRecipe(recipe, item.text);
   const vendor = getVendor(vendorKey);
+  const names = new Set(categoriesFor(settings, knownSpace(item, vendor?.status)).map((c) => c.name));
   const category = read.category && names.has(read.category) ? read.category
     : item.fields?.category && names.has(item.fields.category) ? item.fields.category
       : vendor?.defaultCategory && names.has(vendor.defaultCategory) ? vendor.defaultCategory : null;
@@ -205,7 +205,10 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
   setItemText(item.id, doc.text);
   // A price quote or insurance paper is no expense: dropped before any recipe or AI call is spent on it.
   const notInvoice = notInvoiceKind(doc.text);
-  if (notInvoice) return moveTo(item.id, 'ignored', undefined, `not_invoice:${notInvoice}`);
+  if (notInvoice) {
+    setItemKind(item.id, notInvoice);
+    return moveTo(item.id, 'ignored', undefined, `not_invoice:${notInvoice}`);
+  }
   if (doc.isScan && !ai) return moveTo(item.id, 'needs_attention', 'unreadable_pdf', 'scanned pdf, no ai');
   if (doc.isScan && !ai?.supportsPdf) return moveTo(item.id, 'needs_attention', 'scan_needs_api_ai');
 
@@ -256,15 +259,24 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
 
   if (!fields) {
     if (!ai) return moveTo(item.id, 'needs_attention', 'no_recipe_no_ai');
+    let paperKind: PaperKind | null;
     try {
-      fields = await aiExtract(
-        ai, { text: doc.text, pdf, isScan: doc.isScan, sender, categories: settings.categories.map((c) => c.name) },
+      ({ fields, paperKind } = await aiExtractWithKind(
+        ai, {
+          text: doc.text, pdf, isScan: doc.isScan, sender,
+          categories: categoriesFor(settings, knownSpace(item, vendorKey ? getVendor(vendorKey)?.status : null)).map((c) => c.name),
+        },
         { purpose: 'extract', itemId: item.id },
-      );
+      ));
     } catch (e) {
       if (isDbError(e)) throw e;
       if (e instanceof AiUnavailableError) return waitForAi(item, deps, e.message);
       return moveTo(item.id, 'needs_attention', 'ai_failed', message(e));
+    }
+    // A scan has no words to sort it by before the AI: a quote or insurance paper is recognised here instead.
+    if (doc.isScan && (paperKind === 'quote' || paperKind === 'insurance')) {
+      setItemKind(item.id, paperKind);
+      return moveTo(item.id, 'ignored', undefined, `not_invoice:${paperKind}`);
     }
     provenance = 'ai';
     if (recipe && recipeVendorDiffers(recipe, fields)) {
@@ -296,8 +308,8 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
   if (vendorKey) ensureVendor(vendorKey, displayName);
   const vendor = vendorKey ? getVendor(vendorKey) : null;
 
-  // Category: as extracted when configured, else the vendor's default.
-  const names = new Set(settings.categories.map((c) => c.name));
+  // Category: as extracted when configured, else the vendor's default. A private category is not for a business document.
+  const names = new Set(categoriesFor(settings, knownSpace(item, vendor?.status)).map((c) => c.name));
   const category = fields.category !== null && names.has(fields.category) ? fields.category
     : vendor?.defaultCategory && names.has(vendor.defaultCategory) ? vendor.defaultCategory : null;
   if (category) fields = { ...fields, category };
@@ -326,11 +338,26 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
   if (!category) return moveTo(item.id, 'needs_attention', 'unknown_category', fields.category ?? undefined);
   if (!vendor) return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
   if (vendor.status === 'unreviewed') {
-    if (!canAutoApprove(item.messageId, settings)) return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
+    // A private category says the supplier is probably a private one: that is the owner's call, never automatic.
+    if (!canAutoApprove(item.messageId, settings) || isPrivateCategory(category, settings)) {
+      return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
+    }
     setVendorStatus(vendor.key, 'business');
     noteItem(item.id, 'vendor_auto_approved');
   }
   afterVendorStep(item.id);
+}
+
+/**
+ * Business or private when that is already known for a document being read: the owner's own choice, else its
+ * vendor's (business / personal). Null for a new or undecided vendor.
+ */
+function knownSpace(item: Pick<Item, 'spaceOverride'>, status: VendorStatus | null | undefined): Space | null {
+  return item.spaceOverride ?? (status === 'personal' ? 'private' : status === 'business' ? 'business' : null);
+}
+
+function isPrivateCategory(name: string | null | undefined, settings: Settings): boolean {
+  return !!name && settings.categories.some((c) => c.name === name && c.private);
 }
 
 /** An ongoing document's new supplier is approved without asking (setting on); first-import ones always ask. */
@@ -347,13 +374,16 @@ export async function autoApproveWaitingVendors(deps: Deps): Promise<string[]> {
   const keys = getDb().prepare(
     `SELECT DISTINCT v.key FROM items i JOIN vendors v ON v.key = i.vendor_key JOIN emails e ON e.message_id = i.message_id
      WHERE i.state = 'awaiting_vendor' AND v.status = 'unreviewed' AND e.mode != 'backfill'`).pluck().all() as string[];
+  const approved: string[] = [];
   for (const key of keys) {
-    for (const id of getDb().prepare(`SELECT id FROM items WHERE state = 'awaiting_vendor' AND vendor_key = ?`).pluck().all(key) as string[]) {
-      noteItem(id, 'vendor_auto_approved');
-    }
+    const ids = getDb().prepare(`SELECT id FROM items WHERE state = 'awaiting_vendor' AND vendor_key = ?`).pluck().all(key) as string[];
+    // A waiting document in a private category: the supplier may be a private one, so the owner decides.
+    if (ids.some((id) => isPrivateCategory(getItem(id)?.fields?.category, deps.settings))) continue;
+    for (const id of ids) noteItem(id, 'vendor_auto_approved');
     await setVendorDecision(key, 'business', deps);
+    approved.push(key);
   }
-  return keys;
+  return approved;
 }
 
 /** ready → stored. Never uploads twice: a recorded path is reused, and same-content files are not re-sent. */
@@ -369,40 +399,114 @@ async function store(item: Item, deps: Deps): Promise<void> {
   let folder: string;
   let filename: string;
   try {
-    folder = buildFolder(item.fields, deps.settings);
-    filename = buildFilename(item.fields, deps.settings);
+    folder = buildFolder(item.fields, deps.settings, item.space);
+    filename = buildFilename(item.fields, deps.settings, item.space);
   } catch (e) {
     return moveTo(item.id, 'needs_attention', 'storage_error', message(e));
   }
 
-  let path: string | null = null;
-  let note: string | undefined;
+  let filed: { path: string; note?: string } | null;
   try {
-    for (let n = 1; n <= MAX_SUFFIX && path === null; n++) {
-      const name = n === 1 ? filename : filename.replace(/\.pdf$/, `_${n}.pdf`);
-      const ex = await deps.storage.exists(folder, name, pdf);
-      if (ex.exists && ex.sameContent) { path = joinPath(folder, name); note = 'already_in_storage'; }
-      else if (!ex.exists) {
-        // R17: put never overwrites; existed=true means someone else took the name first → next _N.
-        const r = await deps.storage.put(folder, name, pdf);
-        if (!r.existed) path = r.path;
-      }
-    }
+    filed = await fileInto(deps.storage, folder, filename, pdf);
   } catch (e) {
     if (isDbError(e)) throw e;
     if (e instanceof TransientError) return retryLater(item, deps, 'storage_error', e.message);
     return moveTo(item.id, 'needs_attention', 'storage_error', message(e));
   }
-  if (path === null) return moveTo(item.id, 'needs_attention', 'storage_error', `no free filename up to _${MAX_SUFFIX}`);
-  const filed = path;
+  if (filed === null) return moveTo(item.id, 'needs_attention', 'storage_error', `no free filename up to _${MAX_SUFFIX}`);
+  const { path, note } = filed;
   getDb().transaction(() => {
-    updateItem(item.id, { storagePath: filed });
+    updateItem(item.id, { storagePath: path });
     // Dismissed (or otherwise moved) during the upload: the user's decision stands; the filing is recorded.
     moveIf(item.id, 'ready', 'stored', note);
   })();
 }
 
-/** stored → done. Sends to accounting only for a business vendor, a sendToAccounting category, a non-backfill
+/**
+ * Puts `pdf` in `folder` under `filename`, or the next free `_N` name. Never uploads twice: a file with the same
+ * content already there is used as it is. Null when no name up to `_MAX_SUFFIX` is free.
+ */
+export async function fileInto(
+  storage: StorageDestination, folder: string, filename: string, pdf: Buffer,
+): Promise<{ path: string; note?: string } | null> {
+  for (let n = 1; n <= MAX_SUFFIX; n++) {
+    const name = n === 1 ? filename : filename.replace(/(\.[A-Za-z0-9]+)$/, `_${n}$1`);
+    const ex = await storage.exists(folder, name, pdf);
+    if (ex.exists && ex.sameContent) return { path: joinPath(folder, name), note: 'already_in_storage' };
+    if (!ex.exists) {
+      // R17: put never overwrites; existed=true means someone else took the name first → next _N.
+      const r = await storage.put(folder, name, pdf);
+      if (!r.existed) return { path: r.path };
+    }
+  }
+  return null;
+}
+
+export class SpaceChangeError extends Error {
+  constructor(readonly code: 'busy' | 'not_connected' | 'no_free_filename') { super(code); this.name = 'SpaceChangeError'; }
+}
+
+/**
+ * The owner moves one document to the business or the private side, whatever its vendor is.
+ * - Not filed yet: only the choice is recorded; filing and accounting follow it.
+ * - Filed, and the two sides have different folders: the file is put in the new folder first and only then
+ *   removed from the old one (a failed removal leaves a copy behind and is reported, never the other way round).
+ * - Now business, finished and never sent: back to `stored`, so the accounting step decides as for any business
+ *   document (first-import documents and unsent categories still are not sent).
+ * - Now private but already sent: accounting is not touched; `sentBefore` tells the owner to take it back there.
+ * `deps` null = Gmail / cloud not connected: fine unless a file has to move.
+ */
+export async function changeItemSpace(id: string, space: Space, deps: Deps | null, settings: Settings = getSettings()): Promise<{
+  moved: boolean; oldCopy: 'removed' | 'not_found' | 'left' | 'none'; sentBefore: boolean; resend: boolean;
+}> {
+  if (inFlight.has(id)) throw new SpaceChangeError('busy');
+  const item = getItem(id);
+  if (!item) throw new Error(`Unknown item: ${id}`);
+  const none = { moved: false, oldCopy: 'none' as const, sentBefore: false, resend: false };
+  if (item.space === space) return none;
+  inFlight.add(id);
+  try {
+    const vendorSpace: Space = item.vendorKey && getVendor(item.vendorKey)?.status === 'personal' ? 'private' : 'business';
+    let moved = false;
+    let oldCopy: 'removed' | 'not_found' | 'left' | 'none' = 'none';
+    let newPath: string | null = null;
+    if (item.storagePath && item.fields) {
+      let from: string | null = null;
+      let to: string | null = null;
+      try {
+        from = buildFolder(item.fields, settings, item.space);
+        to = buildFolder(item.fields, settings, space);
+      } catch { /* fields no longer make a folder: the file stays where it is */ }
+      const pdf = from !== null && to !== null && from !== to ? getItemPdf(id) : null;
+      if (pdf && to !== null) {
+        if (!deps) throw new SpaceChangeError('not_connected');
+        const filed = await fileInto(deps.storage, to, basename(item.storagePath), pdf);
+        if (!filed) throw new SpaceChangeError('no_free_filename');
+        newPath = filed.path;
+        moved = true;
+        oldCopy = 'left';
+        if (deps.storage.remove && filed.path !== item.storagePath) {
+          try { oldCopy = await deps.storage.remove(item.storagePath); } catch (e) {
+            if (isDbError(e)) throw e;
+          }
+        }
+      }
+    }
+    const sentBefore = space === 'private' && !!item.accountingRef;
+    const resend = space === 'business' && item.state === 'done' && !item.accountingRef && !!item.storagePath;
+    getDb().transaction(() => {
+      setItemSpace(id, space === vendorSpace ? null : space);
+      if (newPath) updateItem(id, { storagePath: newPath });
+      noteItem(id, `space_changed:${space}${moved ? `; file moved (old copy: ${oldCopy})` : ''}`);
+      if (resend) moveIf(id, 'done', 'stored', 'space_business');
+    })();
+    return { moved, oldCopy, sentBefore, resend };
+  } finally {
+    inFlight.delete(id);
+  }
+}
+
+/** stored → done. Sends to accounting only for a business document, a sendToAccounting category, a non-backfill
  *  email, a configured destination, and a document that is not the receipt of an invoice already sent. */
 async function account(item: Item, deps: Deps): Promise<void> {
   if (item.accountingRef) return finishDone(item, 'accounting_ref_recorded');
@@ -415,7 +519,9 @@ async function account(item: Item, deps: Deps): Promise<void> {
   if (vendor.status === 'unreviewed') return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
 
   if (getEmail(item.messageId)?.mode === 'backfill') return finishDone(item, 'backfill_no_accounting');
-  if (vendor.status !== 'business') return finishDone(item, `vendor_${vendor.status}`);
+  if (vendor.status === 'ignored') return finishDone(item, 'vendor_ignored');
+  // Private: a personal vendor's document, or one the owner moved to the private side. Never booked.
+  if (item.space === 'private') return finishDone(item, vendor.status === 'personal' ? 'vendor_personal' : 'space_private');
   if (!category) return moveTo(item.id, 'needs_attention', 'unknown_category', fields.category ?? undefined);
   if (!category.sendToAccounting) return finishDone(item, 'category_not_sent');
   if (!deps.accounting) return finishDone(item, 'accounting_not_configured');

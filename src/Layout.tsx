@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import { api, GMAIL_SEND_SCOPE, storageConnected } from './api.js';
-import type { SettingsResponse } from './api.js';
+import type { SettingsResponse, Space } from './api.js';
 import { AiThinking, Button, CountBadge, ErrorText, fmtDateTime, Icon, LoadingBar, Notice, takeFlash, useAction, useApp } from './components/ui.js';
 import { useUploadReceipt } from './components/UploadReceipt.js';
 import { InstallBanner, useInstallApp } from './components/InstallApp.js';
@@ -28,7 +28,7 @@ export function connectedName(connected: string): string {
   return connected === 'google' ? t('conn.gmail') : connected === 'gdrive' ? t('conn.gdrive') : t('conn.dropbox');
 }
 
-type NavItem = { to: string; key: MessageKey; icon: IconName; count?: 'attention' | 'missedOpen' };
+type NavItem = { to: string; key: MessageKey; icon: IconName; count?: 'attention' | 'missedOpen'; accountant?: true; end?: true };
 const NAV: NavItem[] = [
   { to: '/attention', key: 'nav.attention', icon: 'inbox', count: 'attention' },
   { to: '/invoices', key: 'nav.invoices', icon: 'list' },
@@ -38,14 +38,55 @@ const NAV: NavItem[] = [
   { to: '/backfill', key: 'nav.backfill', icon: 'import' },
   { to: '/morning', key: 'nav.morning', icon: 'send' },
   { to: '/morning-drafts', key: 'nav.morningDrafts', icon: 'check' },
+  // Shown only once the accountant is switched on in Settings.
+  { to: '/accountant', key: 'nav.accountant', icon: 'out', accountant: true },
   { to: '/settings', key: 'nav.settings', icon: 'settings' },
 ];
+/** The private side's own menu: a place to look things up, not a work queue. */
+const PRIVATE_NAV: NavItem[] = [
+  { to: '/private', key: 'nav.privateHome', icon: 'home', end: true },
+  { to: '/private/things', key: 'nav.things', icon: 'box' },
+  { to: '/private/insurance', key: 'nav.insurance', icon: 'shield' },
+  { to: '/private/docs', key: 'nav.privateDocs', icon: 'list' },
+  { to: '/settings', key: 'nav.settings', icon: 'settings' },
+];
+const HOME: Record<Space, string> = { business: '/attention', private: '/private' };
+const SIDE_KEY = 'ic.side';
+const lastSide = (): Space => { try { return sessionStorage.getItem(SIDE_KEY) === 'private' ? 'private' : 'business'; } catch { return 'business'; } };
+
+/**
+ * Which side of the app is showing. /private pages are the private side; pages both sides share (a document,
+ * settings) keep the side the user came from. The side sets the page's colours (index.css, html[data-side]).
+ */
+function useSide(split: boolean): Space {
+  const { pathname } = useLocation();
+  const shared = /^\/(items|settings)(\/|$)/.test(pathname);
+  const side: Space = !split ? 'business' : pathname.startsWith('/private') ? 'private' : shared ? lastSide() : 'business';
+  useLayoutEffect(() => {
+    document.documentElement.dataset.side = side;
+    try { sessionStorage.setItem(SIDE_KEY, side); } catch { /* private mode */ }
+  }, [side]);
+  return side;
+}
+
+/** Business | private: the two sides of the app, each with its own menu and home. */
+function SideSwitch({ side, className = '' }: { side: Space; className?: string }) {
+  return (
+    <nav aria-label={t('space.label')} className={`grid grid-cols-2 rounded-full bg-ground-deep p-1 ${className}`}>
+      {(['business', 'private'] as const).map((s) => (
+        <Link key={s} to={HOME[s]} aria-current={side === s ? 'page' : undefined}
+          className={`grid min-h-9 place-items-center rounded-full px-4 text-sm transition-colors ${side === s ? 'bg-white font-semibold text-accent-deep shadow-soft' : 'font-medium text-muted hover:text-ink'}`}>
+          {t(`space.${s}`)}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 /** Phone: the first four are tabs; the rest live behind the menu tab. */
 /** "Run now": outlined in the accent so it reads as an action, not chrome; fills on hover. */
 const RUN_CLS = 'bg-white text-accent-deep shadow-soft ring-2 ring-inset ring-accent hover:bg-accent hover:text-white';
 
-const TABS = NAV.slice(0, 4);
-const MORE = NAV.slice(4);
 
 /** Scroll position per history entry, so Back lands where the user was (lists load async, so it retries). */
 const scrollAt = new Map<string, number>();
@@ -97,8 +138,15 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
   const run = useAction();
   const upload = useUploadReceipt();
   const install = useInstallApp();
-  const problems = settings ? connectionProblems(settings) : [];
+  const split = !!settings?.settings.privateSpace;
+  const side = useSide(split);
+  // Morning is the business side's concern only.
+  const problems = (settings ? connectionProblems(settings) : []).filter((name) => side === 'business' || name !== t('conn.morning'));
   const active = !!settings?.settings.setupComplete && !!settings?.settings.backfillDone;
+  const shown = (n: NavItem) => !n.accountant || !!settings?.settings.accountant.enabled;
+  const nav = side === 'private' ? PRIVATE_NAV : NAV.filter(shown);
+  const TABS = nav.slice(0, 4);
+  const MORE = nav.slice(4);
   const inMore = MORE.some((n) => loc.pathname.startsWith(n.to));
 
   useEffect(() => { setOpen(false); }, [loc.pathname]);
@@ -135,7 +183,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
       {/* phone: top bar with the worker status */}
       <header className="sticky top-0 z-20 border-b border-line bg-ground md:hidden">
         <div className="flex items-center justify-between gap-2 px-4 py-2">
-          <Link to="/attention" className="min-w-0 flex-1">
+          <Link to={HOME[side]} className="min-w-0 flex-1">
             <Brand />
           </Link>
           <div className="flex shrink-0 items-center gap-2">
@@ -158,12 +206,13 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
       {/* desktop: rail on the start (right) side */}
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-e border-line p-4 md:flex">
         <div className="flex items-center justify-between gap-2 px-2 pb-5 pt-2">
-          <Link to="/attention" className="min-w-0"><Brand /></Link>
+          <Link to={HOME[side]} className="min-w-0"><Brand /></Link>
           <NotificationBell align="start" />
         </div>
+        {split && <SideSwitch side={side} className="mb-4" />}
         <nav className="flex flex-col gap-1">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to}
+          {nav.map((n) => (
+            <NavLink key={n.to} to={n.to} end={n.end}
               className={({ isActive }) => `flex min-h-10 items-center gap-2.5 rounded-xl px-3 text-[15px] transition-colors ${isActive ? 'bg-white font-semibold text-accent-deep shadow-soft' : 'font-medium hover:bg-ground-deep'}`}>
               <Icon name={n.icon} />
               <span className="flex-1">{t(n.key)}</span>
@@ -192,6 +241,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
 
       <main className="min-w-0 flex-1 px-4 pb-28 pt-4 md:p-8">
         <div className="mx-auto max-w-4xl space-y-4">
+          {split && <SideSwitch side={side} className="md:hidden" />}
           <p className="text-xs text-muted md:hidden">{lastRun}</p>
           <div className="md:hidden"><InstallBanner install={install} /></div>
           <ErrorText>{run.error}</ErrorText>
@@ -202,7 +252,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
           {problems.length > 0 && (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn-tint px-3 py-2 text-sm">
               <span>{t('banner.disconnected', { names: problems.join(', ') })}</span>
-              <Link to="/settings" className="font-semibold text-accent-deep underline">{t('banner.fix')}</Link>
+              <Link to="/settings/connections" className="font-semibold text-accent-deep underline">{t('banner.fix')}</Link>
             </div>
           )}
           <Outlet />
@@ -215,7 +265,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
           <button type="button" aria-label={t('common.cancel')} className="fixed inset-0 z-20 bg-ink/30 md:hidden" onClick={() => setOpen(false)} />
           <div id="more-menu" className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 rounded-2xl bg-white p-2 shadow-soft md:hidden">
             {MORE.map((n) => (
-              <NavLink key={n.to} to={n.to}
+              <NavLink key={n.to} to={n.to} end={n.end}
                 className={({ isActive }) => `flex min-h-12 items-center gap-3 rounded-xl px-3 font-medium ${isActive ? 'bg-accent-tint text-accent-deep' : ''}`}>
                 <Icon name={n.icon} />{t(n.key)}
               </NavLink>
@@ -236,7 +286,7 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
       {/* phone: bottom tab bar, within thumb reach */}
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 rounded-t-3xl bg-white px-1 pb-[env(safe-area-inset-bottom)] shadow-bar md:hidden">
         {TABS.map((n) => (
-          <NavLink key={n.to} to={n.to} className={tabCls}>
+          <NavLink key={n.to} to={n.to} end={n.end} className={tabCls}>
             {({ isActive }) => tab(isActive && !open, n.icon, t(n.key), count(n), n.count === 'attention' ? 'red' : 'slate')}
           </NavLink>
         ))}

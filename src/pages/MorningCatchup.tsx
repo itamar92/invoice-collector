@@ -122,7 +122,7 @@ export default function MorningCatchup() {
 
       {list.data && !mode && (
         <Notice tone="warn">
-          {t('catchup.notConfigured')} <Link to="/settings" className="font-semibold underline">{t('catchup.toSettings')}</Link>
+          {t('catchup.notConfigured')} <Link to="/settings/connections" className="font-semibold underline">{t('catchup.toSettings')}</Link>
         </Notice>
       )}
       {list.data && mode && !canCheck && <Notice tone="warn">{t('catchup.cannotCheck')}</Notice>}

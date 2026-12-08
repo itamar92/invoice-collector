@@ -88,8 +88,8 @@ export async function backfillList(deps: Deps): Promise<BackfillRow[]> {
     let folder: string | null = null;
     if (f) {
       try {
-        filename = buildFilename(f, deps.settings);
-        folder = buildFolder(f, deps.settings);
+        filename = buildFilename(f, deps.settings, item.space);
+        folder = buildFolder(f, deps.settings, item.space);
       } catch { filename = null; folder = null; }
     }
     const row: BackfillRow = {

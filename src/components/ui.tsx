@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, onRequestsInFlight } from '../api.js';
-import type { AiUsageTotals, Item, ItemState, Me, SettingsResponse, Summary } from '../api.js';
+import type { AiUsageTotals, Item, ItemState, Me, SettingsResponse, Space, Summary } from '../api.js';
 import { t, tDyn } from '../i18n/he.js';
 
 // ---------- app-wide state ----------
@@ -158,6 +158,10 @@ const ICONS = {
   bell: <><path d="M5.5 13.5V9a4.5 4.5 0 0 1 9 0v4.5l1.5 2h-12z" /><path d="M8.5 17.5a1.6 1.6 0 0 0 3 0" /></>,
   trash: <><path d="M4 6h12M8 6V4.5h4V6" /><path d="M5.5 6l.8 10a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9l.8-10" /></>,
   refresh: <><path d="M16 10a6 6 0 1 1-1.76-4.24" /><path d="M16.2 3.8v3h-3" /></>,
+  home: <><path d="M3.5 9.5 10 4l6.5 5.5" /><path d="M5 8.5V16h10V8.5" /><path d="M8.5 16v-3.5h3V16" /></>,
+  box: <><path d="M3.5 6.5 10 3.5l6.5 3v7L10 16.5l-6.5-3z" /><path d="M3.5 6.5 10 9.5l6.5-3M10 9.5v7" /></>,
+  search: <><circle cx="9" cy="9" r="5" /><path d="m13 13 3.5 3.5" /></>,
+  shield: <><path d="M10 3.5 15.5 5.5v4c0 3.5-2.4 6-5.5 7-3.1-1-5.5-3.500-5.5-7v-4z" /><path d="m7.800 10 1.600 1.600 2.800-3" /></>,
   addHome: <><rect x="3.5" y="3.5" width="13" height="13" rx="3" /><path d="M10 7v6M7 10h6" /></>,
 } as const;
 export type IconName = keyof typeof ICONS;
@@ -223,6 +227,7 @@ export function StateBadge({ state }: { state: ItemState }) {
     </span>
   );
 }
+/** Business / private switch above a list; `null` = both. Rendered only while the private side is on. */
 export function CountBadge({ n, tone = 'red' }: { n: number; tone?: 'red' | 'slate' }) {
   if (!n) return null;
   return (

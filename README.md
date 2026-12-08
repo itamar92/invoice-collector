@@ -15,6 +15,15 @@ overridable in Settings.
 - Recipes validated by a schema, regex run through RE2 only; AI fallback (Anthropic, OpenAI, Gemini or SSH agent).
 - Filing to Dropbox or Google Drive (one at a time, chosen in Settings) with configurable folder and filename templates; never overwrites existing files.
 - Morning expense hand-off with duplicate and personal-vendor safeguards.
+- Optional private side (off by default): private documents (a personal vendor's, or ones moved by hand) are filed under
+  their own base folder with their own categories and never sent to accounting. The private side is its own section
+  of the app (a business/private switch, its own menu and colours): a searchable home, and "my things" — one card per
+  purchase (model, store, date, price, warranty end) made from documents in equipment categories, business ones included;
+  and insurance — policies by subject (in force on top, older ones beneath), read from insurance papers (by
+  simple patterns, then by the AI when one is set up, scans included), with a notification a month before a policy or a warranty ends.
+- Optional accountant packages, for a business whose accounting program has no API: pick a period (a two-month VAT
+  period, a year, or any dates) and the app fills a cloud folder with that period's PDFs and an Excel summary. Share the
+  parent folder with the accountant once; each document goes into one package only, and late arrivals are marked.
 - Secrets encrypted at rest (AES-256-GCM); never returned by any HTTP response.
 - One container, SQLite in a volume, `GET /healthz` for health checks.
 

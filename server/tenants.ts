@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getAiProvider } from './ai/provider.js';
-import { listUsers } from './accounts.js';
+import { getInstanceSetting, listUsers, setInstanceSetting } from './accounts.js';
 import type { User } from './accounts.js';
 import { setTenantHooks } from './auth.js';
 import { prepareTenantDb } from './boot.js';
@@ -48,6 +48,11 @@ export function createTenantRegistry(dataDir: string) {
     const scope: TenantScope = { id: user.id, db };
     return runAsTenant(scope, () => {
       prepareTenantDb();
+      // The shared bot's address used to be each user's own setting: the owner's becomes the server's, once.
+      if (user.isAdmin && getInstanceSetting('telegramRelayUrl') === null) {
+        const own = getSettings().telegramRelayUrl.trim();
+        if (own) setInstanceSetting('telegramRelayUrl', own);
+      }
       // Clients are cheap and hold only token caches; deps are rebuilt per tick so settings changes apply.
       const gmail = new GmailClient();
       const clouds = { dropbox: new DropboxStorage(), gdrive: new GoogleDriveStorage() };
