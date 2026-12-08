@@ -3,6 +3,7 @@ import { POLICY_SUBJECTS, type AiPolicyFields } from '../ai/prompts.js';
 import { AiUnavailableError, aiReadPolicy, type AiProvider } from '../ai/provider.js';
 import type { Settings } from '../settings.js';
 import { getItem, getItemPdf } from './items.js';
+import { notInvoiceKind } from './notInvoice.js';
 
 /**
  * Insurance policies: what is insured, by whom, until when and for how much. One row per policy period (a renewal
@@ -115,6 +116,25 @@ export function syncPolicies(settings: Settings, now: Date): number {
     if (start) insert(id, start, 'auto', now);
   }
   return ids.length;
+}
+
+/**
+ * Looks through the documents again for insurance papers: besides those already marked as such, any document whose
+ * text reads like a policy (an insurance paper that names no tax document, or one that prints an insurance period)
+ * gets a policy, which the AI then reads. A policy the owner removed stays removed. Returns how many were added.
+ */
+export function rescanPolicies(settings: Settings, now: Date): number {
+  let added = syncPolicies(settings, now);
+  const rows = getDb().prepare(
+    `SELECT id, text FROM items WHERE kind != 'insurance' AND state != 'dismissed' AND pdf IS NOT NULL AND text IS NOT NULL
+       AND id NOT IN (SELECT item_id FROM policies WHERE item_id IS NOT NULL)`).all() as { id: string; text: string }[];
+  for (const r of rows) {
+    const read = readPolicyText(r.text);
+    if (notInvoiceKind(r.text) !== 'insurance' && !(read.startsAt && read.endsAt)) continue;
+    const start = fromItem(r.id, settings);
+    if (start) { insert(r.id, start, 'auto', now); added++; }
+  }
+  return added;
 }
 
 export function listPolicies(): Policy[] {

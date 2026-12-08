@@ -318,6 +318,50 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE policies ADD COLUMN edited_at TEXT;
     `,
   },
+  {
+    // One document can hold several things (an invoice for a keyboard, a mouse and a vacuum cleaner): item_id is no
+    // longer unique. ai_read / edited_at as on policies: whether the AI has split the document into its items yet,
+    // and whether the owner saved this thing (then the AI leaves it alone).
+    version: 17,
+    sql: `
+      CREATE TABLE things_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT REFERENCES items (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        model TEXT,
+        store TEXT,
+        purchased_at TEXT,
+        price REAL,
+        currency TEXT,
+        warranty_until TEXT,
+        notes TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL CHECK (source IN ('auto', 'manual')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        reminded_at TEXT,
+        ai_read TEXT CHECK (ai_read IN ('done', 'failed')),
+        edited_at TEXT
+      );
+      INSERT INTO things_new (id, item_id, name, model, store, purchased_at, price, currency, warranty_until, notes, hidden,
+          source, created_at, updated_at, reminded_at, edited_at)
+        SELECT id, item_id, name, model, store, purchased_at, price, currency, warranty_until, notes, hidden,
+          source, created_at, updated_at, reminded_at, CASE WHEN updated_at != created_at THEN updated_at END
+        FROM things;
+      DROP TABLE things;
+      ALTER TABLE things_new RENAME TO things;
+      CREATE INDEX things_item ON things (item_id);
+    `,
+  },
+  {
+    // maker: who made the thing (Samsung, Logitech), apart from its model and from the store it was bought at.
+    // tags: a JSON array of the owner's own labels for it (kitchen, computers…), picked by the AI or typed in.
+    version: 18,
+    sql: `
+      ALTER TABLE things ADD COLUMN maker TEXT;
+      ALTER TABLE things ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];
 
 export function migrate(db: Db, migrations = MIGRATIONS): void {

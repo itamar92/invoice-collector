@@ -5,7 +5,7 @@ import { openDb, getDb } from '../server/db.js';
 import { createEmail, createItem } from '../server/core/items.js';
 import { listNotifications, sendReminders } from '../server/core/notifications.js';
 import {
-  addPolicy, addPolicyFromItem, getPolicy, listPolicies, policyOfItem, readPoliciesWithAi, readPolicyText, removePolicy, syncPolicies,
+  addPolicy, addPolicyFromItem, getPolicy, listPolicies, policyOfItem, readPoliciesWithAi, readPolicyText, removePolicy, rescanPolicies, syncPolicies,
   updatePolicy,
 } from '../server/core/policies.js';
 import { AiOutputError, AiUnavailableError, type AiProvider, type AiRequest } from '../server/ai/provider.js';
@@ -165,4 +165,18 @@ test('a scanned paper (no text) goes to the AI as a PDF; without a PDF-reading A
   assert.equal(await readPoliciesWithAi(ai, SET, NOW), 1);
   assert.ok(ai.requests[0]!.pdf, 'PDF sent');
   assert.equal(getPolicy(policyOfItem(scan)!.id)!.insurer, 'הראל חברה לביטוח');
+});
+
+test('a rescan finds policies among documents not marked as insurance, and leaves removed ones removed', () => {
+  const old = paper(CAR, 'expense', 'stored');
+  const bill = paper('חשבונית מס 123\nמקרר סמסונג\nסה"כ 3,990', 'expense', 'stored');
+  const removed = paper('מגדל\nדף פרטי ביטוח דירה\nתקופת ביטוח 1.3.26 - 28.2.27', 'expense', 'stored');
+  addPolicyFromItem(removed, SET, NOW);
+  removePolicy(policyOfItem(removed)!.id, NOW);
+  assert.equal(syncPolicies(SET, NOW), 0, 'the plain sync only knows insurance papers');
+  assert.equal(rescanPolicies(SET, NOW), 1);
+  assert.equal(policyOfItem(old)?.hidden, false);
+  assert.equal(policyOfItem(bill), null);
+  assert.equal(policyOfItem(removed)?.hidden, true);
+  assert.equal(rescanPolicies(SET, NOW), 0, 'once');
 });

@@ -8,7 +8,11 @@ import { createApp } from '../server/app.js';
 import type { ApiContext } from '../server/routes.js';
 import { resetLoginLimiter } from '../server/auth.js';
 import { createEmail, createItem } from '../server/core/items.js';
-import { addThing, addThingFromItem, listThings, removeThing, syncThings, thingOfItem, updateThing } from '../server/core/things.js';
+import {
+  addThing, addThingFromItem, cleanTags, DEFAULT_THING_TAGS, listThingTags, listThings, readThingsWithAi, removeThing, rescanThings, syncThings, thingOfItem, updateThing,
+} from '../server/core/things.js';
+import { THINGS_SYSTEM } from '../server/ai/prompts.js';
+import type { AiProvider, AiRequest } from '../server/ai/provider.js';
 import type { ExtractedFields } from '../server/core/types.js';
 import { IL_DEFAULTS, IL_PRIVATE_CATEGORIES, isThingsCategory } from '../server/defaults/il.js';
 import { getSettings, updateSettings, withPrivateCategories, type Settings } from '../server/settings.js';
@@ -84,7 +88,7 @@ test('the owner\'s edits are kept, and a removed thing does not come back', () =
   assert.equal(removeThing(id, NOW), true);
   syncThings(SET, NOW);
   assert.deepEqual(listThings(), []);
-  assert.deepEqual(thingOfItem(washer), { id, hidden: true });
+  assert.deepEqual(thingOfItem(washer), { id, hidden: true, count: 0 });
   // Added back by hand: the same entry, edits and all.
   assert.equal(addThingFromItem(washer, SET, NOW)!.model, 'WGA142X0');
   assert.equal(listThings().length, 1);
@@ -129,7 +133,7 @@ test('routes: list (with sync), add, edit, remove, and the document page knows i
   const list = await (await call('GET', '/api/things')).json() as { things: { id: number; itemId: string }[] };
   assert.deepEqual(list.things.map((x) => x.itemId), [washer]);
   const id = list.things[0]!.id;
-  assert.deepEqual((await (await call('GET', `/api/items/${washer}`)).json() as { thing: unknown }).thing, { id, hidden: false });
+  assert.deepEqual((await (await call('GET', `/api/items/${washer}`)).json() as { thing: unknown }).thing, { id, hidden: false, count: 1 });
   assert.equal((await (await call('GET', `/api/items/${other}`)).json() as { thing: unknown }).thing, null);
 
   const put = await call('PUT', `/api/things/${id}`, { model: ' WGA142X0 ', warrantyUntil: '2028-10-01', notes: '' });
@@ -155,4 +159,96 @@ test('settings: a category\'s "things" flag is saved', async () => {
   const categories = [{ name: 'תוכנה', sendToAccounting: true, things: true }, { name: APPLIANCES, sendToAccounting: false, private: true, things: false }];
   assert.equal((await call('PUT', '/api/settings', { categories })).status, 200);
   assert.deepEqual(getSettings().categories, categories);
+});
+
+/** AI fake for purchase documents: answers `reply` (or throws `fail`) and counts the requests it got. */
+function thingsAi(reply: unknown) {
+  const ai = {
+    name: 'fake', supportsPdf: true, requests: 0, fail: null as Error | null,
+    async completeJson(req: AiRequest): Promise<unknown> {
+      ai.requests++;
+      if (ai.fail) throw ai.fail;
+      assert.equal(req.system, THINGS_SYSTEM);
+      return reply;
+    },
+    async ping() {},
+  };
+  return ai satisfies AiProvider;
+}
+const KSP = {
+  items: [
+    { name: 'מקלדת אלחוטית Logitech', maker: 'Logitech', tags: ['מחשבים'], model: 'MX Keys S', quantity: 1, price: 449, warrantyMonths: 12, notes: null },
+    { name: 'עכבר Logitech', model: 'MX Master 3S', quantity: 2, price: 698, warrantyMonths: null, notes: null },
+    { name: 'שואב אבק רובוטי', maker: 'Roborock', tags: ['מוצרי חשמל', 'ניקיון '], model: 'S8', quantity: 1, price: 1990, warrantyMonths: 24, notes: 'מס׳ סידורי 123' },
+  ],
+};
+const withText = (id: string) => getDb().prepare("UPDATE items SET text = 'חשבונית מס KSP' WHERE id = ?").run(id);
+
+test('the AI splits a purchase into one thing per item, named for the item, once', async () => {
+  const ksp = doc(APPLIANCES, { vendorName: 'KSP', description: null, issueDate: '2026-10-01', total: 3137 });
+  withText(ksp);
+  syncThings(SET, NOW);
+  assert.deepEqual(listThings().map((x) => [x.name, x.aiPending]), [['KSP', true]]);
+  const firstId = listThings()[0]!.id;
+
+  const ai = thingsAi(KSP);
+  assert.equal(await readThingsWithAi(ai, SET, NOW), 1);
+  const things = listThings().sort((a, b) => a.id - b.id);
+  assert.deepEqual(things.map((x) => [x.name, x.model, x.store, x.price, x.warrantyUntil, x.aiPending]), [
+    ['מקלדת אלחוטית Logitech', 'MX Keys S', 'KSP', 449, '2027-10-01', false],
+    ['עכבר Logitech', 'MX Master 3S', 'KSP', 698, null, false],
+    ['שואב אבק רובוטי', 'S8', 'KSP', 1990, '2028-10-01', false],
+  ]);
+  assert.equal(things[0]!.id, firstId, 'the document\'s thing becomes its first item');
+  assert.equal(things[1]!.notes, 'כמות: 2');
+  assert.deepEqual(things.map((x) => x.maker), ['Logitech', null, 'Roborock']);
+  assert.equal(updateThing(things[1]!.id, { maker: 'Logitech' }, NOW)?.maker, 'Logitech');
+  assert.deepEqual(things.map((x) => x.tags), [['מחשבים'], [], ['מוצרי חשמל', 'ניקיון']]);
+  assert.deepEqual(listThingTags().slice(-1), ['ניקיון'], 'a tag the AI made up joins the list');
+  assert.deepEqual(thingOfItem(ksp), { id: firstId, hidden: false, count: 3 });
+  assert.equal(await readThingsWithAi(ai, SET, NOW), 0, 'read once');
+  assert.equal(ai.requests, 1);
+});
+
+test('a rescan splits again, keeping what the owner saved or removed', async () => {
+  const ksp = doc(APPLIANCES, { vendorName: 'KSP', description: null });
+  withText(ksp);
+  const ai = thingsAi(KSP);
+  await readThingsWithAi(ai, SET, NOW);
+  const [keyboard, mouse, vacuum] = listThings().sort((a, b) => a.id - b.id);
+  updateThing(keyboard!.id, { notes: 'בחדר העבודה' }, NOW);
+  removeThing(mouse!.id, NOW);
+
+  const r = rescanThings(SET, NOW);
+  assert.deepEqual(r, { added: 0, pending: 1 });
+  assert.equal(await readThingsWithAi(ai, SET, NOW), 1);
+  const after = listThings().sort((a, b) => a.id - b.id);
+  assert.deepEqual(after.map((x) => [x.id, x.name, x.notes]), [
+    [keyboard!.id, 'מקלדת אלחוטית Logitech', 'בחדר העבודה'],
+    [vacuum!.id, 'שואב אבק רובוטי', 'מס׳ סידורי 123'],
+  ]);
+});
+
+test('nothing durable listed, or the AI fails: the document keeps its one thing', async () => {
+  const a = doc(APPLIANCES, { description: 'התקנה' });
+  const b = doc(APPLIANCES, { description: 'מקרר' });
+  withText(a); withText(b);
+  const ai = thingsAi({ items: [] });
+  assert.equal(await readThingsWithAi(ai, SET, NOW, 1), 1);
+  ai.fail = new Error('nonsense');
+  assert.equal(await readThingsWithAi(ai, SET, NOW), 0);
+  assert.deepEqual(listThings().map((x) => [x.name, x.aiPending]).sort(), [['התקנה', false], ['מקרר', false]]);
+});
+
+test('tags: cleaned, the owner\'s own join the list, and the routes take them', async () => {
+  assert.deepEqual(cleanTags([' גינה  ביתית ', 'גינה ביתית', 'Kitchen', 'kitchen', '']), ['גינה ביתית', 'Kitchen']);
+  assert.deepEqual(listThingTags(), [...DEFAULT_THING_TAGS]);
+  const call = await boot();
+  const bike = await (await call('POST', '/api/things', { name: 'אופניים', tags: ['ספורט', 'רכיבה'] })).json() as { id: number; tags: string[] };
+  assert.deepEqual(bike.tags, ['ספורט', 'רכיבה']);
+  const list = await (await call('GET', '/api/things')).json() as { tags: string[] };
+  assert.deepEqual(list.tags, [...DEFAULT_THING_TAGS, 'רכיבה']);
+  const put = await (await call('PUT', `/api/things/${bike.id}`, { tags: [] })).json() as { tags: string[] };
+  assert.deepEqual(put.tags, []);
+  assert.equal((await call('PUT', `/api/things/${bike.id}`, { tags: ['x'.repeat(41)] })).status, 400);
 });

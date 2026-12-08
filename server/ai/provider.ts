@@ -4,8 +4,8 @@ import type { ExtractedFields } from '../core/types.js';
 import { getSecret, type SecretKey } from '../secrets.js';
 import type { Settings } from '../settings.js';
 import {
-  EXTRACT_SYSTEM, ExtractedFieldsSchema, POLICY_SYSTEM, PolicyFieldsSchema, RECIPE_SYSTEM, extractUserPrompt, policyUserPrompt,
-  recipeUserPrompt, type AiPolicyFields,
+  EXTRACT_SYSTEM, ExtractedFieldsSchema, POLICY_SYSTEM, PolicyFieldsSchema, RECIPE_SYSTEM, THINGS_SYSTEM, ThingsSchema,
+  extractUserPrompt, policyUserPrompt, recipeUserPrompt, thingsUserPrompt, type AiPolicyFields, type AiThings,
 } from './prompts.js';
 import { AnthropicProvider, type AnthropicLike } from './anthropic.js';
 import { OpenAiProvider, type OpenAiLike } from './openai.js';
@@ -208,6 +208,21 @@ export function aiReadPolicy(
     p,
     { system: POLICY_SYSTEM, user: policyUserPrompt({ text: input.text.slice(0, POLICY_TEXT_CHARS), hasPdf: pdf !== undefined }), pdf },
     schemaValidator(PolicyFieldsSchema),
+    tag,
+  );
+}
+
+/** Lists the durable things a purchase document bought, one entry per product line. */
+export function aiReadThings(
+  p: AiProvider,
+  input: { text: string; pdf?: Buffer; isScan?: boolean; tags?: string[] },
+  tag: UsageTag = { purpose: 'things' },
+): Promise<AiThings> {
+  const pdf = p.supportsPdf && (!p.pdfOnlyForScans || input.isScan) ? input.pdf : undefined;
+  return askValidated(
+    p,
+    { system: THINGS_SYSTEM, user: thingsUserPrompt({ text: input.text.slice(0, POLICY_TEXT_CHARS), hasPdf: pdf !== undefined, tags: input.tags ?? [] }), pdf },
+    schemaValidator(ThingsSchema),
     tag,
   );
 }

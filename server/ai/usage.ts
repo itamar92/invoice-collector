@@ -5,7 +5,7 @@ import { getSettings } from '../settings.js';
 export interface AiUsage { inputTokens: number | null; outputTokens: number | null }
 
 /** What an AI call was for. */
-export type AiPurpose = 'extract' | 'recipe' | 'regenerate' | 'policy';
+export type AiPurpose = 'extract' | 'recipe' | 'regenerate' | 'policy' | 'things';
 
 /** Calls and tokens summed over some AI calls. `unknownCalls`: calls whose provider reported no token counts. */
 export interface UsageTotals { calls: number; inputTokens: number; outputTokens: number; unknownCalls: number }

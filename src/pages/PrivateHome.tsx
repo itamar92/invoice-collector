@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Item, Policy, Thing } from '../api.js';
+import type { Item, Policy, PrivateRescan, Thing } from '../api.js';
 import { inForce, PolicyChip, policyState } from './Insurance.js';
 import { matchesThing, WarrantyChip, warrantyOf } from '../components/Things.js';
-import { Avatar, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
+import { Avatar, Button, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useAction, useApp, useLoad } from '../components/ui.js';
 import type { IconName } from '../components/ui.js';
 import { t } from '../i18n/he.js';
 
@@ -17,7 +17,7 @@ function ThingRow({ thing }: { thing: Thing }) {
       <Link to={thingLink(thing)} className="-mx-2 flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 hover:bg-ground">
         <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-tint text-accent-deep"><Icon name="box" /></span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{thing.name}{thing.model && <>{' '}<bdi className="font-normal text-muted">{thing.model}</bdi></>}</span>
+          <span className="block truncate font-medium">{thing.name}{(thing.maker || thing.model) && <>{' '}<bdi className="font-normal text-muted">{[thing.maker, thing.model].filter(Boolean).join(' ')}</bdi></>}</span>
           <span className="block truncate text-[13px] text-muted">{[thing.store, thing.purchasedAt && fmtDate(thing.purchasedAt)].filter(Boolean).join(' · ')}</span>
         </span>
         {thing.space === 'business' && <span className="shrink-0 rounded-md bg-ground-deep px-1.5 py-0.5 text-xs font-medium">{t('things.fromBusiness')}</span>}
@@ -68,6 +68,39 @@ function Tile({ to, icon, n, label }: { to: string; icon: IconName; n?: ReactNod
 }
 
 /**
+ * Looks through all the documents again for insurance papers and purchases. The AI then reads them in the
+ * background; while it does, the lists here are refreshed every few seconds so the new cards show up.
+ */
+function useRescan(onProgress: () => Promise<unknown>) {
+  const act = useAction();
+  const [result, setResult] = useState<PrivateRescan | null>(null);
+  const [pending, setPending] = useState(0);
+  const [running, setRunning] = useState(false);
+  // A rescan started earlier (another tab, a reload) is still going: follow it too.
+  useEffect(() => { void api.rescanStatus().then((s) => { setRunning(s.running); setPending(s.pending); }).catch(() => {}); }, []);
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      void api.rescanStatus().then(async (s) => {
+        setPending(s.pending);
+        await onProgress();
+        if (!s.running) setRunning(false);
+      }).catch(() => setRunning(false));
+    }, 4000);
+    return () => clearInterval(id);
+  }, [running, onProgress]);
+  const start = () => act.run(async () => {
+    const r = await api.rescanPrivate();
+    setResult(r); setPending(r.pending); setRunning(r.running);
+    await onProgress();
+  }, 'rescan');
+  const message = running ? t('private.rescan.running', { n: pending })
+    : result && !result.ai ? t('private.rescan.noAi', { p: result.policiesAdded, t: result.thingsAdded })
+      : result ? t('private.rescan.done', { p: result.policiesAdded, t: result.thingsAdded }) : null;
+  return { act, running, message, start };
+}
+
+/**
  * The private side's home: a place to find things, not a queue. Search first; then what needs a look
  * (a warranty about to end), then the latest purchases and documents.
  */
@@ -81,6 +114,8 @@ export default function PrivateHome() {
   useEffect(() => { const id = setTimeout(() => setQ(text.trim()), 250); return () => clearTimeout(id); }, [text]);
   const searching = q.length >= 2;
   const found = useLoad(async () => (searching ? api.items({ space: 'private', q, hideClosed: true, limit: 20 }) : null), [q, searching]);
+  const reloadLists = useCallback(() => Promise.all([things.reload(), policies.reload()]), [things.reload, policies.reload]);
+  const rescan = useRescan(reloadLists);
   if (!settings?.settings.privateSpace) return <Navigate to="/attention" replace />;
 
   const all = things.data?.things ?? [];
@@ -93,7 +128,14 @@ export default function PrivateHome() {
 
   return (
     <div className="space-y-4">
-      <PageTitle>{t('private.home.title')}</PageTitle>
+      <PageTitle actions={
+        <Button variant="secondary" title={t('private.rescanHint')} loading={rescan.act.is('rescan') || rescan.running}
+          disabled={rescan.act.busy || rescan.running} onClick={() => void rescan.start()}>
+          <Icon name="refresh" className="size-4" />{t('private.rescan')}
+        </Button>
+      }>{t('private.home.title')}</PageTitle>
+      {rescan.message && <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{rescan.message}</p>}
+      <ErrorText>{rescan.act.error}</ErrorText>
       <label className="relative block">
         <Icon name="search" className="pointer-events-none absolute start-4 top-1/2 -translate-y-1/2 text-muted" />
         <input type="search" className={`${inputCls} min-h-14 rounded-2xl ps-12 text-base shadow-soft sm:text-base`} placeholder={t('private.home.search')}
