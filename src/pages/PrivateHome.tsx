@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Item, Thing } from '../api.js';
+import type { Item, Policy, Thing } from '../api.js';
+import { inForce, PolicyChip, policyState } from './Insurance.js';
 import { matchesThing, WarrantyChip, warrantyOf } from '../components/Things.js';
 import { Avatar, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useApp, useLoad } from '../components/ui.js';
 import type { IconName } from '../components/ui.js';
@@ -21,6 +22,21 @@ function ThingRow({ thing }: { thing: Thing }) {
         </span>
         {thing.space === 'business' && <span className="shrink-0 rounded-md bg-ground-deep px-1.5 py-0.5 text-xs font-medium">{t('things.fromBusiness')}</span>}
         <WarrantyChip thing={thing} />
+      </Link>
+    </li>
+  );
+}
+
+function PolicyRow({ policy }: { policy: Policy }) {
+  return (
+    <li className={rowCls}>
+      <Link to={`/private/insurance#policy-${policy.id}`} className="-mx-2 flex min-h-14 items-center gap-3 rounded-xl px-2 py-2 hover:bg-ground">
+        <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-tint text-accent-deep"><Icon name="shield" /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{policy.name}</span>
+          <span className="block truncate text-[13px] text-muted">{[t(`ins.subject.${policy.subject}`), policy.insurer].filter(Boolean).join(' · ')}</span>
+        </span>
+        <PolicyChip policy={policy} />
       </Link>
     </li>
   );
@@ -58,6 +74,7 @@ function Tile({ to, icon, n, label }: { to: string; icon: IconName; n?: ReactNod
 export default function PrivateHome() {
   const { settings } = useApp();
   const things = useLoad(() => api.things());
+  const policies = useLoad(() => api.policies());
   const recent = useLoad(() => api.items({ space: 'private', filed: true, sort: 'date', dir: 'desc', limit: 5 }));
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
@@ -68,6 +85,9 @@ export default function PrivateHome() {
 
   const all = things.data?.things ?? [];
   const soon = all.filter((x) => warrantyOf(x).kind === 'soon');
+  const allPolicies = policies.data?.policies ?? [];
+  const renew = allPolicies.filter((p) => policyState(p).kind === 'renew');
+  const policyHits = searching ? allPolicies.filter((p) => [p.name, p.insurer, p.policyNumber, p.notes, t(`ins.subject.${p.subject}`)].some((x) => x?.toLowerCase().includes(q.toLowerCase()))) : [];
   const hits = searching ? all.filter((x) => matchesThing(x, q)) : [];
   const docs = found.data?.items ?? [];
 
@@ -79,27 +99,36 @@ export default function PrivateHome() {
         <input type="search" className={`${inputCls} min-h-14 rounded-2xl ps-12 text-base shadow-soft sm:text-base`} placeholder={t('private.home.search')}
           aria-label={t('common.search')} value={text} onChange={(e) => setText(e.target.value)} />
       </label>
-      <ErrorText>{things.error ?? recent.error ?? found.error}</ErrorText>
+      <ErrorText>{things.error ?? policies.error ?? recent.error ?? found.error}</ErrorText>
 
       {searching ? (
         <>
           <Card title={t('private.home.foundThings', { n: hits.length })}>
             {hits.length === 0 ? <p className="py-3 text-sm text-muted">{t('private.home.noThings')}</p> : <ul>{hits.map((x) => <ThingRow key={x.id} thing={x} />)}</ul>}
           </Card>
+          {policyHits.length > 0 && (
+            <Card title={t('private.home.foundPolicies', { n: policyHits.length })}><ul>{policyHits.map((p) => <PolicyRow key={p.id} policy={p} />)}</ul></Card>
+          )}
           <Card title={t('private.home.foundDocs', { n: docs.length })}>
             {found.loading && !found.data ? <Loading rows={2} /> : docs.length === 0 ? <p className="py-3 text-sm text-muted">{t('private.home.noDocs')}</p> : <ul>{docs.map((i) => <DocRow key={i.id} item={i} />)}</ul>}
           </Card>
         </>
       ) : (
         <>
+          {renew.length > 0 && (
+            <Card title={<span className="flex items-center gap-2"><Icon name="shield" className="text-warn-deep" />{t('private.home.renew')}</span>}>
+              <ul>{renew.map((p) => <PolicyRow key={p.id} policy={p} />)}</ul>
+            </Card>
+          )}
           {soon.length > 0 && (
             <Card title={<span className="flex items-center gap-2"><Icon name="shield" className="text-warn-deep" />{t('private.home.soon')}</span>}>
               <ul>{soon.map((x) => <ThingRow key={x.id} thing={x} />)}</ul>
             </Card>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <Tile to="/private/things" icon="box" n={things.data ? all.length : '·'} label={t('nav.things')} />
-            <Tile to="/private/docs" icon="list" label={t('nav.privateDocs')} />
+            <Tile to="/private/insurance" icon="shield" n={policies.data ? allPolicies.filter(inForce).length : '·'} label={t('private.home.policiesInForce')} />
+            <div className="col-span-2 sm:col-span-1"><Tile to="/private/docs" icon="list" label={t('nav.privateDocs')} /></div>
           </div>
           <Card title={t('private.home.latestThings')} actions={all.length > 4 && <Link to="/private/things" className="text-sm font-semibold text-accent">{t('private.home.all')}</Link>}>
             {things.loading && !things.data ? <Loading rows={2} /> : all.length === 0

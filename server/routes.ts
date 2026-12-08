@@ -36,6 +36,9 @@ import {
   buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
 } from './core/accountant.js';
 import { addThing, addThingFromItem, listThings, removeThing, syncThings, thingOfItem, updateThing } from './core/things.js';
+import {
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, removePolicy, syncPolicies, updatePolicy,
+} from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
 import { chooseStorage } from './destinations/storage.js';
 import { getSecret, secretStatus, SECRET_KEYS, setSecret } from './secrets.js';
@@ -309,6 +312,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     res.json({
       ...rest, hasText: !!text?.trim(), events: eventsOf(item.id), emailMode: getEmail(item.messageId)?.mode ?? null,
       aiUsage: itemUsage(item.id), email: emailOf(item.messageId), thing: thingOfItem(item.id),
+      policy: policyOfItem(item.id),
     });
   }));
 
@@ -815,6 +819,42 @@ export function apiRouter(ctx: ApiContext): express.Router {
   }));
   r.delete('/things/:id', wrap((req, res) => {
     if (!removeThing(thingId(req), clock())) throw notFound('thing');
+    res.json({ ok: true });
+  }));
+
+  // ---------- insurance policies ----------
+  const PolicyFields = z.object({
+    subject: z.enum(POLICY_SUBJECTS), name: z.string().trim().min(1).max(200), insurer: optText(200), policyNumber: optText(60),
+    startsAt: optDate, endsAt: optDate, premium: z.number().min(0).max(1e9).nullable(),
+    premiumPeriod: z.enum(['year', 'month']).nullable(), currency: z.string().trim().min(1).max(10).nullable(), notes: optText(2000),
+  }).strict();
+  const policyId = (req: Request) => {
+    const id = Number(param(req, 'id'));
+    if (!Number.isInteger(id)) throw notFound('policy');
+    return id;
+  };
+  // Listing also picks up insurance papers that arrived since.
+  r.get('/policies', wrap((_req, res) => {
+    syncPolicies(getSettings(), clock());
+    res.json({ policies: listPolicies() });
+  }));
+  r.post('/policies', wrap((req, res) => {
+    if (req.body && typeof req.body === 'object' && 'itemId' in req.body) {
+      const { itemId } = parse(z.object({ itemId: z.string().min(1).max(200) }).strict(), req.body);
+      const policy = addPolicyFromItem(itemId, getSettings(), clock());
+      if (!policy) throw notFound('item');
+      res.json(policy);
+      return;
+    }
+    res.json(addPolicy(parse(PolicyFields.partial().required({ subject: true, name: true }), req.body), clock()));
+  }));
+  r.put('/policies/:id', wrap((req, res) => {
+    const policy = updatePolicy(policyId(req), parse(PolicyFields.partial(), req.body), clock());
+    if (!policy) throw notFound('policy');
+    res.json(policy);
+  }));
+  r.delete('/policies/:id', wrap((req, res) => {
+    if (!removePolicy(policyId(req), clock())) throw notFound('policy');
     res.json({ ok: true });
   }));
 

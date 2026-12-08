@@ -282,6 +282,42 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Insurance policies, one row per policy period (a renewal is a new row), usually made from an insurance paper.
+    // reminded_at: the owner was already told this policy / warranty is about to end.
+    version: 15,
+    sql: `
+      CREATE TABLE policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT UNIQUE REFERENCES items (id) ON DELETE CASCADE,
+        subject TEXT NOT NULL,
+        name TEXT NOT NULL,
+        insurer TEXT,
+        policy_number TEXT,
+        starts_at TEXT,
+        ends_at TEXT,
+        premium REAL,
+        premium_period TEXT CHECK (premium_period IN ('year', 'month')),
+        currency TEXT,
+        notes TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL CHECK (source IN ('auto', 'manual')),
+        reminded_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      ALTER TABLE things ADD COLUMN reminded_at TEXT;
+    `,
+  },
+  {
+    // ai_read: for a policy made from a paper, whether the AI has read its details yet (null: not yet; 'done';
+    // 'failed': the AI gave no usable answer). edited_at: the owner saved the policy, so the AI leaves it alone.
+    version: 16,
+    sql: `
+      ALTER TABLE policies ADD COLUMN ai_read TEXT CHECK (ai_read IN ('done', 'failed'));
+      ALTER TABLE policies ADD COLUMN edited_at TEXT;
+    `,
+  },
 ];
 
 export function migrate(db: Db, migrations = MIGRATIONS): void {

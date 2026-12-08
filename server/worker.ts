@@ -1,3 +1,5 @@
+import { sendReminders } from './core/notifications.js';
+import { readPoliciesWithAi } from './core/policies.js';
 import { getDb } from './db.js';
 import { getSettings, updateSettings } from './settings.js';
 import { retryIngestFailures } from './core/backfill.js';
@@ -101,6 +103,10 @@ export function startWorker(getDeps: () => WorkerContext, opts: WorkerOptions = 
         }
       });
 
+      await step(async () => { // insurance papers: the AI reads each policy's details once
+        if (deps.ai && deps.settings.privateSpace) await readPoliciesWithAi(deps.ai, deps.settings, now);
+      });
+
       await step(async () => {
         const ids = getDb().prepare(`SELECT message_id FROM emails WHERE gmail_marked = 0`).pluck().all() as string[];
         for (const id of ids) {
@@ -116,6 +122,7 @@ export function startWorker(getDeps: () => WorkerContext, opts: WorkerOptions = 
         updateSettings({ lastMissedScanAt: now.toISOString() });
       });
     }
+    try { sendReminders(localParts(now, settings.timezone).date, now); } catch (e) { errors.push(msg(e)); } // policies and warranties about to end
     updateSettings({ lastTickAt: now.toISOString(), lastTickError: errors.length ? errors.join('; ') : null });
   }
 

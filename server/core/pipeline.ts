@@ -1,6 +1,6 @@
 import { getDb } from '../db.js';
 import { categoriesFor, getSettings, type Settings } from '../settings.js';
-import { AiUnavailableError, aiExtract, aiWriteRecipe } from '../ai/provider.js';
+import { AiUnavailableError, aiExtractWithKind, aiWriteRecipe, type PaperKind } from '../ai/provider.js';
 import { findInvoiceForReceipt, findReceiptsForInvoice, markReceiptFor, findReceiptForSentInvoice, sha256 } from './dedupe.js';
 import {
   getEmail, getItem, getItemPdf, isUploadId, noteItem, setItemFields, setItemKind, setItemSpace, setItemText, setItemVendor,
@@ -259,18 +259,24 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
 
   if (!fields) {
     if (!ai) return moveTo(item.id, 'needs_attention', 'no_recipe_no_ai');
+    let paperKind: PaperKind | null;
     try {
-      fields = await aiExtract(
+      ({ fields, paperKind } = await aiExtractWithKind(
         ai, {
           text: doc.text, pdf, isScan: doc.isScan, sender,
           categories: categoriesFor(settings, knownSpace(item, vendorKey ? getVendor(vendorKey)?.status : null)).map((c) => c.name),
         },
         { purpose: 'extract', itemId: item.id },
-      );
+      ));
     } catch (e) {
       if (isDbError(e)) throw e;
       if (e instanceof AiUnavailableError) return waitForAi(item, deps, e.message);
       return moveTo(item.id, 'needs_attention', 'ai_failed', message(e));
+    }
+    // A scan has no words to sort it by before the AI: a quote or insurance paper is recognised here instead.
+    if (doc.isScan && (paperKind === 'quote' || paperKind === 'insurance')) {
+      setItemKind(item.id, paperKind);
+      return moveTo(item.id, 'ignored', undefined, `not_invoice:${paperKind}`);
     }
     provenance = 'ai';
     if (recipe && recipeVendorDiffers(recipe, fields)) {

@@ -565,6 +565,22 @@ test('scan: no AI → unreadable_pdf; AI without PDF support → scan_needs_api_
   assert.ok(ai.requests[0]!.pdf, 'PDF sent to the AI');
 });
 
+test('a scan the AI takes for an insurance paper or a quote is set aside, not filed', async () => {
+  for (const [i, kind] of (['insurance', 'quote'] as const).entries()) {
+    const ai = fakeAi();
+    ai.overrideFields = { vendorName: 'Scan Co', docNumber: '9', issueDate: '2026-06-01', total: 50, paperKind: kind } as Partial<ExtractedFields>;
+    const it = newItem(' '.repeat(i + 1)); // blank: a scan; a different blank each, so the second is no duplicate
+    assert.equal(await processItem(it.id, deps({ ai })), 'ignored');
+    assert.equal(getItem(it.id)!.kind, kind);
+  }
+  // A text PDF was already sorted by its words: the AI's word does not set it aside.
+  const ai = fakeAi();
+  ai.overrideFields = { paperKind: 'insurance' } as Partial<ExtractedFields>;
+  const t = newItem(invoiceText());
+  assert.notEqual(await processItem(t.id, deps({ ai })), 'ignored');
+  assert.equal('paperKind' in (getItem(t.id)!.fields ?? {}), false, 'not stored with the fields');
+});
+
 test('a provider that reads files only for scans (ssh + inbox) gets the PDF for a scan, text for a text PDF', async () => {
   const ai = fakeAi({ pdfOnlyForScans: true });
   ai.overrideFields = { vendorName: 'Scan Co', docNumber: '9', issueDate: '2026-06-01', total: 50 };

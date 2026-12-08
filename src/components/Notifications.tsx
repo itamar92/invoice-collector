@@ -2,11 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import type { AppNotification } from '../api.js';
-import { CountBadge, fmtDateTime, fmtMoney, Icon, useApp } from './ui.js';
+import { CountBadge, fmtDate, fmtDateTime, fmtMoney, Icon, useApp } from './ui.js';
 import { t } from '../i18n/he.js';
 
 /** "<supplier> · <amount>" and where it went, for the list and the device notification. */
 function describe(n: AppNotification): { title: string; body: string } {
+  if (n.reminder) {
+    return { title: n.reminder.name, body: t(n.reminder.what === 'policy' ? 'notif.policyEnds' : 'notif.warrantyEnds', { date: fmtDate(n.reminder.date) }) };
+  }
   const name = n.data.vendor?.trim() || t('item.title');
   const amount = n.data.total !== null ? ` · ${fmtMoney(n.data.total, n.data.currency)}` : '';
   return { title: `${name}${amount}`, body: n.data.sent ? t('notif.sent') : t('notif.filed') };
@@ -155,7 +158,7 @@ export function NotificationBell({ align = 'end' }: { align?: 'start' | 'end' })
                 const d = describe(n);
                 return (
                   <li key={n.id} className="group flex items-start">
-                    <Link to={n.itemId ? `/items/${n.itemId}` : '/invoices'} onClick={() => { setOpen(false); if (!n.read) void api.readNotifications([n.id]).catch(() => {}); }}
+                    <Link to={n.reminder?.url ?? (n.itemId ? `/items/${n.itemId}` : '/invoices')} onClick={() => { setOpen(false); if (!n.read) void api.readNotifications([n.id]).catch(() => {}); }}
                       className={`flex min-w-0 flex-1 gap-2 rounded-xl px-2 py-2 hover:bg-ground ${n.read ? '' : 'bg-accent-tint/60'}`}>
                       <span className={`mt-1.5 size-2 shrink-0 rounded-full ${n.read ? 'bg-transparent' : 'bg-accent'}`} />
                       <span className="min-w-0">

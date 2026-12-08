@@ -19,7 +19,9 @@ export interface ItemEmail { sender: string | null; subject: string | null; rece
 
 /** "A document finished processing" (the UI writes the text). */
 export interface AppNotification {
-  id: number; at: string; kind: 'processed'; itemId: string | null; read: boolean;
+  id: number; at: string; kind: 'processed' | 'reminder'; itemId: string | null; read: boolean;
+  /** On a `reminder`: a policy or a warranty about to end, and the page that shows it. */
+  reminder?: { what: 'policy' | 'warranty'; name: string; date: string; url: string };
   data: {
     vendor: string | null; docType: string | null; docNumber: string | null; total: number | null;
     currency: string | null; sent: boolean; storagePath: string | null;
@@ -55,6 +57,17 @@ export interface Thing {
   space: Space | null; hasPdf: boolean; category: string | null;
 }
 export type ThingFields = Pick<Thing, 'name' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes'>;
+export type PolicySubject = 'car' | 'home' | 'health' | 'life' | 'travel' | 'business' | 'other';
+/** One insurance policy period; a renewal is another policy of the same subject. */
+export interface Policy {
+  id: number; itemId: string | null; subject: PolicySubject; name: string; insurer: string | null;
+  policyNumber: string | null; startsAt: string | null; endsAt: string | null; premium: number | null;
+  premiumPeriod: 'year' | 'month' | null; currency: string | null; notes: string | null;
+  source: 'auto' | 'manual'; createdAt: string; updatedAt: string; hasPdf: boolean;
+  /** Made from a paper the AI has not read yet. */
+  aiPending: boolean;
+}
+export type PolicyFields = Pick<Policy, 'subject' | 'name' | 'insurer' | 'policyNumber' | 'startsAt' | 'endsAt' | 'premium' | 'premiumPeriod' | 'currency' | 'notes'>;
 /** A period of documents for the accountant (dates as YYYY-MM-DD, both included). */
 export interface Period { from: string; to: string }
 export interface AccountantPreset extends Period { key: 'prev_vat' | 'cur_vat' | 'this_year' | 'last_year'; label: string }
@@ -89,6 +102,8 @@ export type ItemDetail = Item & {
   email: ItemEmail | null;
   /** The entry this document has in "my things" (hidden: the owner removed it). */
   thing: { id: number; hidden: boolean } | null;
+  /** The same for the insurance page. */
+  policy: { id: number; hidden: boolean } | null;
 };
 
 export type VendorStatus = 'business' | 'personal' | 'ignored' | 'unreviewed';
@@ -315,6 +330,11 @@ export const api = {
   addThing: (f: Partial<ThingFields> & { name: string }) => send<Thing>('POST', '/api/things', f),
   saveThing: (id: number, f: Partial<ThingFields>) => send<Thing>('PUT', `/api/things/${id}`, f),
   removeThing: (id: number) => del<{ ok: true }>(`/api/things/${id}`),
+  policies: (quiet = false) => get<{ policies: Policy[] }>('/api/policies', quiet),
+  addPolicyFromItem: (itemId: string) => send<Policy>('POST', '/api/policies', { itemId }),
+  addPolicy: (f: PolicyFields) => send<Policy>('POST', '/api/policies', f),
+  savePolicy: (id: number, f: Partial<PolicyFields>) => send<Policy>('PUT', `/api/policies/${id}`, f),
+  removePolicy: (id: number) => del<{ ok: true }>(`/api/policies/${id}`),
   accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),
   accountantPreview: (p: Period) => get<AccountantPreview>(`/api/accountant/preview?from=${p.from}&to=${p.to}`),
   /** 202: the folder is filled in the background; poll `accountant()` while a package is `running`. */

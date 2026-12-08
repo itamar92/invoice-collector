@@ -244,6 +244,26 @@ export default function ItemDetail() {
         </div>
       )}
 
+      {split && (item.kind === 'insurance' || item.policy) && (
+        <div className="panel flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+          <Icon name="shield" className="text-accent-deep" />
+          {item.policy && !item.policy.hidden ? (
+            <>
+              <span className="flex-1">{t('ins.item.in')}</span>
+              <Link to={`/private/insurance#policy-${item.policy.id}`} className="font-semibold text-accent underline">{t('ins.item.open')}</Link>
+            </>
+          ) : (
+            <>
+              <span className="flex-1 text-muted">{t('ins.item.hint')}</span>
+              <Button variant="secondary" loading={act.is('policy')} disabled={act.busy}
+                onClick={() => act.run(async () => { await api.addPolicyFromItem(item.id); await load.reload(); }, 'policy')}>
+                {t('ins.item.add')}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Phone: fields first, the document below. Desktop: side by side, the document stays in view. */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
         <Card title={t('item.fields')}>

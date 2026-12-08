@@ -4,7 +4,8 @@ import type { ExtractedFields } from '../core/types.js';
 import { getSecret, type SecretKey } from '../secrets.js';
 import type { Settings } from '../settings.js';
 import {
-  EXTRACT_SYSTEM, ExtractedFieldsSchema, RECIPE_SYSTEM, extractUserPrompt, recipeUserPrompt,
+  EXTRACT_SYSTEM, ExtractedFieldsSchema, POLICY_SYSTEM, PolicyFieldsSchema, RECIPE_SYSTEM, extractUserPrompt, policyUserPrompt,
+  recipeUserPrompt, type AiPolicyFields,
 } from './prompts.js';
 import { AnthropicProvider, type AnthropicLike } from './anthropic.js';
 import { OpenAiProvider, type OpenAiLike } from './openai.js';
@@ -166,17 +167,47 @@ function schemaValidator<T>(schema: ZodType<T, any, any>): (raw: unknown) => T {
   };
 }
 
-export function aiExtract(
+export type PaperKind = 'invoice' | 'quote' | 'insurance';
+
+/** The fields, and what kind of paper the AI took the document for (null: it did not say). */
+export async function aiExtractWithKind(
+  p: AiProvider,
+  input: { text: string; pdf?: Buffer; isScan?: boolean; sender: string; categories: string[] },
+  tag: UsageTag = { purpose: 'extract' },
+): Promise<{ fields: ExtractedFields; paperKind: PaperKind | null }> {
+  const { isScan, ...rest } = input;
+  const pdf = p.supportsPdf && (!p.pdfOnlyForScans || isScan) ? input.pdf : undefined;
+  const { paperKind, ...fields } = await askValidated(
+    p,
+    { system: EXTRACT_SYSTEM, user: extractUserPrompt({ ...rest, hasPdf: pdf !== undefined }), pdf },
+    schemaValidator(ExtractedFieldsSchema),
+    tag,
+  );
+  return { fields, paperKind };
+}
+
+export async function aiExtract(
   p: AiProvider,
   input: { text: string; pdf?: Buffer; isScan?: boolean; sender: string; categories: string[] },
   tag: UsageTag = { purpose: 'extract' },
 ): Promise<ExtractedFields> {
-  const { isScan, ...rest } = input;
-  const pdf = p.supportsPdf && (!p.pdfOnlyForScans || isScan) ? input.pdf : undefined;
+  return (await aiExtractWithKind(p, input, tag)).fields;
+}
+
+/** Policy papers can be long booklets; the schedule the owner needs is at the front. */
+const POLICY_TEXT_CHARS = 15_000;
+
+/** Reads an insurance paper's details: what is insured, by whom, the period and the premium. */
+export function aiReadPolicy(
+  p: AiProvider,
+  input: { text: string; pdf?: Buffer; isScan?: boolean },
+  tag: UsageTag = { purpose: 'policy' },
+): Promise<AiPolicyFields> {
+  const pdf = p.supportsPdf && (!p.pdfOnlyForScans || input.isScan) ? input.pdf : undefined;
   return askValidated(
     p,
-    { system: EXTRACT_SYSTEM, user: extractUserPrompt({ ...rest, hasPdf: pdf !== undefined }), pdf },
-    schemaValidator<ExtractedFields>(ExtractedFieldsSchema),
+    { system: POLICY_SYSTEM, user: policyUserPrompt({ text: input.text.slice(0, POLICY_TEXT_CHARS), hasPdf: pdf !== undefined }), pdf },
+    schemaValidator(PolicyFieldsSchema),
     tag,
   );
 }

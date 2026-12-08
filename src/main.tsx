@@ -11,6 +11,7 @@ import Accountant from './pages/Accountant.js';
 import Attention from './pages/Attention.js';
 import Backfill from './pages/Backfill.js';
 import Dashboard from './pages/Dashboard.js';
+import Insurance from './pages/Insurance.js';
 import PrivateHome from './pages/PrivateHome.js';
 import Things from './pages/Things.js';
 import MorningCatchup from './pages/MorningCatchup.js';
@@ -99,6 +100,7 @@ function App() {
           <Route path="morning-drafts" element={page(<MorningDrafts />)} />
           <Route path="private" element={page(<PrivateHome />)} />
           <Route path="private/things" element={page(<Things />)} />
+          <Route path="private/insurance" element={page(<Insurance />)} />
           <Route path="private/docs" element={page(<Invoices space="private" />)} />
           <Route path="accountant" element={page(<Accountant />)} />
           <Route path="vendors" element={page(<Vendors />)} />

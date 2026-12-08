@@ -112,7 +112,9 @@ const COLUMNS: Record<keyof ThingPatch, string> = {
 export function updateThing(id: number, patch: ThingPatch, now: Date): Thing | null {
   const keys = (Object.keys(patch) as (keyof ThingPatch)[]).filter((k) => patch[k] !== undefined);
   if (keys.length > 0) {
-    getDb().prepare(`UPDATE things SET ${keys.map((k) => `${COLUMNS[k]} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+    // A new warranty date is a new deadline: the owner is reminded again.
+    const again = patch.warrantyUntil !== undefined && patch.warrantyUntil !== getThing(id)?.warrantyUntil ? ', reminded_at = NULL' : '';
+    getDb().prepare(`UPDATE things SET ${keys.map((k) => `${COLUMNS[k]} = ?`).join(', ')}, updated_at = ?${again} WHERE id = ?`)
       .run(...keys.map((k) => patch[k] ?? null), now.toISOString(), id);
   }
   return getThing(id);

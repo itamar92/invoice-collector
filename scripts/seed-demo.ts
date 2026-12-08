@@ -12,6 +12,7 @@ import { setSecret } from '../server/secrets.js';
 import { getSettings, updateSettings, withPrivateCategories } from '../server/settings.js';
 import { IL_DEFAULTS, IL_PRIVATE_CATEGORIES } from '../server/defaults/il.js';
 import { syncThings, thingOfItem, updateThing } from '../server/core/things.js';
+import { addPolicy } from '../server/core/policies.js';
 import { createEmail, createItem, createPlaceholderItem, setItemFields, setItemVendor, transition, updateItem } from '../server/core/items.js';
 import { compileRecipe } from '../server/core/recipe.js';
 import { saveRecipe, setVendorCategory, setVendorStatus, upsertVendor } from '../server/core/recipeStore.js';
@@ -184,6 +185,12 @@ BOUGHT.forEach(([, , ago, model, years], i) => {
   until.setFullYear(until.getFullYear() + years);
   updateThing(thing.id, { model, warrantyUntil: until.toISOString().slice(0, 10) }, new Date());
 });
+// Insurance: a car policy up for renewal (with last year's beneath it), a home policy in force, and health with no end.
+const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+addPolicy({ subject: 'car', name: 'מקיף וחובה - רכב משפחתי', insurer: 'ביטוח לדוגמה', policyNumber: '12-345678-26', startsAt: day(-345), endsAt: day(20), premium: 3200, premiumPeriod: 'year', currency: 'ILS' }, new Date());
+addPolicy({ subject: 'car', name: 'מקיף וחובה - רכב משפחתי', insurer: 'ביטוח לדוגמה', policyNumber: '12-345678-25', startsAt: day(-710), endsAt: day(-346), premium: 3050, premiumPeriod: 'year', currency: 'ILS' }, new Date());
+addPolicy({ subject: 'home', name: 'ביטוח דירה ותכולה', insurer: 'מבטחים לדוגמה', policyNumber: '998877', startsAt: day(-120), endsAt: day(245), premium: 1450, premiumPeriod: 'year', currency: 'ILS', notes: 'השתתפות עצמית בנזקי מים: 850 ₪' }, new Date());
+addPolicy({ subject: 'health', name: 'ביטוח בריאות משלים', insurer: 'בריאות לדוגמה', premium: 189, premiumPeriod: 'month', currency: 'ILS' }, new Date());
 seedItem({ vendor: newsletter, state: 'ignored' });
 seedItem({ vendor: clinic, state: 'dismissed', total: 180 });
 

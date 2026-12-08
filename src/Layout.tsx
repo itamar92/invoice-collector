@@ -46,6 +46,7 @@ const NAV: NavItem[] = [
 const PRIVATE_NAV: NavItem[] = [
   { to: '/private', key: 'nav.privateHome', icon: 'home', end: true },
   { to: '/private/things', key: 'nav.things', icon: 'box' },
+  { to: '/private/insurance', key: 'nav.insurance', icon: 'shield' },
   { to: '/private/docs', key: 'nav.privateDocs', icon: 'list' },
   { to: '/settings', key: 'nav.settings', icon: 'settings' },
 ];
