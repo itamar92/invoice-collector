@@ -1,5 +1,6 @@
 import { sendReminders } from './core/notifications.js';
 import { readPoliciesWithAi } from './core/policies.js';
+import { readThingsWithAi } from './core/things.js';
 import { getDb } from './db.js';
 import { getSettings, updateSettings } from './settings.js';
 import { retryIngestFailures } from './core/backfill.js';
@@ -105,6 +106,9 @@ export function startWorker(getDeps: () => WorkerContext, opts: WorkerOptions = 
 
       await step(async () => { // insurance papers: the AI reads each policy's details once
         if (deps.ai && deps.settings.privateSpace) await readPoliciesWithAi(deps.ai, deps.settings, now);
+      });
+      await step(async () => { // purchases: the AI splits each document into the things it bought, once
+        if (deps.ai && deps.settings.privateSpace) await readThingsWithAi(deps.ai, deps.settings, now);
       });
 
       await step(async () => {

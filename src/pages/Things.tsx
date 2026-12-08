@@ -16,13 +16,16 @@ export default function Things() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [adding, setAdding] = useState(false);
+  const [tag, setTag] = useState<string | null>(null);
   const things = list.data?.things ?? [];
+  const tags = list.data?.tags ?? [];
+  const usedTags = tags.filter((x) => things.some((th) => th.tags.includes(x)));
   const loaded = !!list.data;
   // A link from a document or the home page lands on its card.
   useEffect(() => { if (loaded && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'center' }); }, [loaded, hash]);
   if (!settings?.settings.privateSpace) return <Navigate to="/attention" replace />;
 
-  const shown = things.filter((x) => matchesThing(x, q)).filter((x) => {
+  const shown = things.filter((x) => matchesThing(x, q)).filter((x) => !tag || x.tags.includes(tag)).filter((x) => {
     const w = warrantyOf(x).kind;
     return filter === 'all' || (filter === 'covered' ? w === 'active' || w === 'soon' : w === 'none');
   });
@@ -33,7 +36,7 @@ export default function Things() {
       <PageTitle actions={!adding && <Button onClick={() => setAdding(true)}><Icon name="addHome" />{t('things.add')}</Button>}>{t('nav.things')}</PageTitle>
       <p className="text-sm text-muted">{t('things.intro')}</p>
       <ErrorText>{list.error}</ErrorText>
-      {adding && <div className="panel"><h2 className="display mb-3 text-lg">{t('things.addTitle')}</h2><ThingForm onDone={async () => { setAdding(false); await list.reload(); }} onCancel={() => setAdding(false)} /></div>}
+      {adding && <div className="panel"><h2 className="display mb-3 text-lg">{t('things.addTitle')}</h2><ThingForm tags={tags} onDone={async () => { setAdding(false); await list.reload(); }} onCancel={() => setAdding(false)} /></div>}
       {things.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <label className="relative min-w-48 flex-1">
@@ -50,6 +53,16 @@ export default function Things() {
           </div>
         </div>
       )}
+      {usedTags.length > 0 && (
+        <div role="group" aria-label={t('things.tags')} className="flex flex-wrap gap-1.5">
+          {usedTags.map((x) => (
+            <button key={x} type="button" aria-pressed={tag === x} onClick={() => setTag(tag === x ? null : x)}
+              className={`min-h-8 rounded-full px-3 text-xs font-semibold transition-colors ${tag === x ? 'bg-accent text-white' : 'bg-accent-tint text-accent-deep hover:bg-accent hover:text-white'}`}>
+              #{x} <span className={tag === x ? 'opacity-80' : 'opacity-60'}>{things.filter((th) => th.tags.includes(x)).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {list.loading && !loaded ? <Loading rows={3} /> : things.length === 0 ? (
         !adding && (
           <div className="panel space-y-2 py-8 text-center">
@@ -59,7 +72,7 @@ export default function Things() {
           </div>
         )
       ) : shown.length === 0 ? <p className="py-8 text-center text-sm text-muted">{t('things.noMatch')}</p> : (
-        <ul className="grid gap-3 sm:grid-cols-2">{shown.map((x) => <ThingCard key={x.id} thing={x} onChange={list.reload} />)}</ul>
+        <ul className="grid gap-3 sm:grid-cols-2">{shown.map((x) => <ThingCard key={x.id} thing={x} tags={tags} onChange={list.reload} onTag={setTag} />)}</ul>
       )}
     </div>
   );

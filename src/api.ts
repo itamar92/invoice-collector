@@ -51,12 +51,16 @@ export interface SpaceResult {
 }
 /** Something the owner bought ("my things"); `space`/`hasPdf`/`category` come from its document, when it has one. */
 export interface Thing {
-  id: number; itemId: string | null; name: string; model: string | null; store: string | null;
+  id: number; itemId: string | null; name: string; maker: string | null; model: string | null; store: string | null;
   purchasedAt: string | null; price: number | null; currency: string | null; warrantyUntil: string | null;
-  notes: string | null; source: 'auto' | 'manual'; createdAt: string; updatedAt: string;
+  notes: string | null; tags: string[]; source: 'auto' | 'manual'; createdAt: string; updatedAt: string;
   space: Space | null; hasPdf: boolean; category: string | null;
+  /** Made from a document the AI has not split into its items yet. */
+  aiPending: boolean;
 }
-export type ThingFields = Pick<Thing, 'name' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes'>;
+/** What a rescan of the private side found; `running`: the AI is still reading in the background. */
+export interface PrivateRescan { policiesAdded: number; thingsAdded: number; pending: number; ai: boolean; running: boolean }
+export type ThingFields = Pick<Thing, 'name' | 'maker' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes' | 'tags'>;
 export type PolicySubject = 'car' | 'home' | 'health' | 'life' | 'travel' | 'business' | 'other';
 /** One insurance policy period; a renewal is another policy of the same subject. */
 export interface Policy {
@@ -101,7 +105,7 @@ export type ItemDetail = Item & {
   events: ItemEvent[]; emailMode: 'ongoing' | 'backfill' | 'manual' | null; hasText: boolean; aiUsage: AiUsageTotals;
   email: ItemEmail | null;
   /** The entry this document has in "my things" (hidden: the owner removed it). */
-  thing: { id: number; hidden: boolean } | null;
+  thing: { id: number; hidden: boolean; count: number } | null;
   /** The same for the insurance page. */
   policy: { id: number; hidden: boolean } | null;
 };
@@ -343,7 +347,7 @@ export const api = {
     send<{ check: RecipeCheck; text: string }>('POST', `/api/vendors/${enc(key)}/recipe/test`, { itemId, recipe }),
   setAiAlways: (key: string, value: boolean) => send<{ ok: true; reapplied: Reapplied }>('PUT', `/api/vendors/${enc(key)}/ai-always`, { value }),
 
-  things: (quiet = false) => get<{ things: Thing[] }>('/api/things', quiet),
+  things: (quiet = false) => get<{ things: Thing[]; tags: string[] }>('/api/things', quiet),
   addThingFromItem: (itemId: string) => send<Thing>('POST', '/api/things', { itemId }),
   addThing: (f: Partial<ThingFields> & { name: string }) => send<Thing>('POST', '/api/things', f),
   saveThing: (id: number, f: Partial<ThingFields>) => send<Thing>('PUT', `/api/things/${id}`, f),
@@ -353,6 +357,8 @@ export const api = {
   addPolicy: (f: PolicyFields) => send<Policy>('POST', '/api/policies', f),
   savePolicy: (id: number, f: Partial<PolicyFields>) => send<Policy>('PUT', `/api/policies/${id}`, f),
   removePolicy: (id: number) => del<{ ok: true }>(`/api/policies/${id}`),
+  rescanPrivate: () => send<PrivateRescan>('POST', '/api/private/rescan'),
+  rescanStatus: (quiet = true) => get<{ running: boolean; pending: number }>('/api/private/rescan', quiet),
   accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),
   accountantPreview: (p: Period) => get<AccountantPreview>(`/api/accountant/preview?from=${p.from}&to=${p.to}`),
   /** 202: the folder is filled in the background; poll `accountant()` while a package is `running`. */

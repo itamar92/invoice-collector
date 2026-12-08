@@ -256,7 +256,7 @@ export default function ItemDetail() {
           <Icon name="box" className="text-accent-deep" />
           {item.thing && !item.thing.hidden ? (
             <>
-              <span className="flex-1">{t('things.item.in')}</span>
+              <span className="flex-1">{item.thing.count > 1 ? t('things.item.inMany', { n: item.thing.count }) : t('things.item.in')}</span>
               <Link to={`/private/things#thing-${item.thing.id}`} className="font-semibold text-accent underline">{t('things.item.open')}</Link>
             </>
           ) : (

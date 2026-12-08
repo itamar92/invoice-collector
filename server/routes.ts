@@ -37,9 +37,13 @@ import { approveDraft, ApproveError, matchDrafts, type DraftsSource } from './co
 import {
   buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
 } from './core/accountant.js';
-import { addThing, addThingFromItem, listThings, removeThing, syncThings, thingOfItem, updateThing } from './core/things.js';
 import {
-  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, removePolicy, syncPolicies, updatePolicy,
+  addThing, addThingFromItem, listThingTags, listThings, readThingsWithAi, removeThing, rescanThings, syncThings, thingOfItem, thingsAiPending,
+  updateThing,
+} from './core/things.js';
+import {
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicy, rescanPolicies,
+  syncPolicies, updatePolicy,
 } from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
 import { chooseStorage } from './destinations/storage.js';
@@ -213,6 +217,9 @@ const PeriodQuery = z.object({
 /** Accountant packages being filled right now, by tenant and package id. */
 const packageJobs = new Map<string, Promise<void>>();
 export const packageJobsDone = async (): Promise<void> => { await Promise.all([...packageJobs.values()]); };
+/** Private-side rescans whose AI reading is still going, by tenant. */
+const rescanJobs = new Map<string, Promise<void>>();
+export const rescanJobsDone = async (): Promise<void> => { await Promise.all([...rescanJobs.values()]); };
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown): RequestHandler =>
   (req, res, next) => { Promise.resolve().then(() => fn(req, res)).catch(next); };
@@ -880,9 +887,9 @@ export function apiRouter(ctx: ApiContext): express.Router {
   const optText = (max: number) => z.string().trim().max(max).nullable().transform((v) => v || null);
   const optDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable();
   const ThingFields = z.object({
-    name: z.string().trim().min(1).max(200), model: optText(200), store: optText(200), purchasedAt: optDate,
+    name: z.string().trim().min(1).max(200), maker: optText(200), model: optText(200), store: optText(200), purchasedAt: optDate,
     price: z.number().min(0).max(1e9).nullable(), currency: z.string().trim().min(1).max(10).nullable(),
-    warrantyUntil: optDate, notes: optText(2000),
+    warrantyUntil: optDate, notes: optText(2000), tags: z.array(z.string().trim().min(1).max(40)).max(8),
   }).strict();
   const thingId = (req: Request) => {
     const id = Number(param(req, 'id'));
@@ -892,7 +899,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
   // Listing also picks up newly filed documents of the "things" categories.
   r.get('/things', wrap((_req, res) => {
     syncThings(getSettings(), clock());
-    res.json({ things: listThings() });
+    res.json({ things: listThings(), tags: listThingTags() });
   }));
   // From a document ({ itemId }), or typed in with no document ({ name, ... }).
   r.post('/things', wrap((req, res) => {
@@ -950,6 +957,38 @@ export function apiRouter(ctx: ApiContext): express.Router {
   r.delete('/policies/:id', wrap((req, res) => {
     if (!removePolicy(policyId(req), clock())) throw notFound('policy');
     res.json({ ok: true });
+  }));
+
+  // ---------- private side: looking through the documents again ----------
+  // Finds insurance papers and purchases among all documents, then has the AI read them in the background (policy
+  // details, and each purchase split into the things it bought) instead of a few per worker pass.
+  r.get('/private/rescan', wrap((_req, res) => {
+    res.json({ running: rescanJobs.has(jobKey()), pending: thingsAiPending() });
+  }));
+  r.post('/private/rescan', wrap((_req, res) => {
+    const settings = getSettings();
+    if (!settings.privateSpace) throw new HttpError(409, 'private_space_off');
+    const now = clock();
+    const policies = rescanPolicies(settings, now);
+    const things = rescanThings(settings, now);
+    const ai = ctx.getAi ? ctx.getAi() : getAiProvider(settings);
+    const key = jobKey();
+    if (ai && !rescanJobs.has(key)) {
+      const job = (async () => {
+        await readPoliciesWithAi(ai, settings, now, 1000);
+        // In rounds, so a slow AI does not hold one long query open; stops when nothing is left or the AI is away.
+        for (let left = thingsAiPending(); left > 0;) {
+          await readThingsWithAi(ai, settings, clock(), 10);
+          const now2 = thingsAiPending();
+          if (now2 >= left) break; // the AI is away (or another reader holds them): the worker carries on later
+          left = now2;
+        }
+      })()
+        .catch((e: unknown) => { console.error('private rescan failed:', e instanceof Error ? e.message : 'error'); })
+        .finally(() => { rescanJobs.delete(key); });
+      rescanJobs.set(key, job);
+    }
+    res.json({ policiesAdded: policies, thingsAdded: things.added, pending: things.pending, ai: !!ai, running: rescanJobs.has(key) });
   }));
 
   // ---------- accountant packages ----------
