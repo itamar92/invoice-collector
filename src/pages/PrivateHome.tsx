@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import type { Item, Policy, PrivateRescan, Thing } from '../api.js';
-import { inForce, PolicyChip, policyState } from './Insurance.js';
+import { groupPolicies, inForce, PolicyChip, policyState } from './Insurance.js';
 import { ScanPaper } from '../components/ScanPaper.js';
 import { matchesThing, WarrantyChip, warrantyOf } from '../components/Things.js';
 import { useUploadReceipt } from '../components/UploadReceipt.js';
@@ -165,7 +165,8 @@ export default function PrivateHome() {
 
   const all = things.data?.things ?? [];
   const soon = all.filter((x) => warrantyOf(x).kind === 'soon');
-  const allPolicies = policies.data?.policies ?? [];
+  // One per policy: the papers of the same policy number count once (their card's main paper).
+  const allPolicies = groupPolicies(policies.data?.policies ?? []).map((g) => g.main);
   const renew = allPolicies.filter((p) => policyState(p).kind === 'renew');
   const policyHits = searching ? allPolicies.filter((p) => [p.name, p.insurer, p.policyNumber, p.notes, t(`ins.subject.${p.subject}`)].some((x) => x?.toLowerCase().includes(q.toLowerCase()))) : [];
   const hits = searching ? all.filter((x) => matchesThing(x, q)) : [];

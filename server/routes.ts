@@ -42,7 +42,7 @@ import {
   thingsAiPending, updateThing,
 } from './core/things.js';
 import {
-  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicy, rereadPolicyOfItem,
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicies, removePolicy, rereadPolicyOfItem,
   rescanPolicies, syncPolicies, updatePolicy,
 } from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
@@ -63,7 +63,7 @@ import { telegramBotInfo } from './sources/telegram.js';
 import {
   attachToItem, createUpload, MAX_SCAN_PAGES, MAX_UPLOAD_BYTES, NotAttachableError, NotReplaceableError, replaceItem, runUpload, UploadError,
 } from './sources/upload.js';
-import { searchInsuranceMail, type InsuranceMailResult } from './core/insuranceMail.js';
+import { insuranceLeftovers, moveInsuranceLeftovers, searchInsuranceMail, type InsuranceMailResult } from './core/insuranceMail.js';
 
 export { sanitizeError };
 
@@ -1015,6 +1015,11 @@ export function apiRouter(ctx: ApiContext): express.Router {
     if (!policy) throw notFound('policy');
     res.json(policy);
   }));
+  // Several at once (the page's selection); the papers themselves stay where they are.
+  r.post('/policies/remove', wrap((req, res) => {
+    const { ids } = parse(z.object({ ids: z.array(z.number().int()).min(1).max(500) }).strict(), req.body);
+    res.json({ removed: removePolicies(ids, clock()) });
+  }));
   r.delete('/policies/:id', wrap((req, res) => {
     if (!removePolicy(policyId(req), clock())) throw notFound('policy');
     res.json({ ok: true });
@@ -1078,6 +1083,18 @@ export function apiRouter(ctx: ApiContext): express.Router {
       insuranceMailJobs.set(key, job);
     }
     res.status(202).json({ running: insuranceMailJobs.has(key), ...insuranceMailLast.get(key)! });
+  }));
+
+  // Insurance papers an earlier search left on the business side, and moving them to the private side.
+  r.get('/private/insurance-leftovers', wrap((_req, res) => { res.json({ items: insuranceLeftovers() }); }));
+  r.post('/private/insurance-leftovers/move', wrap(async (req, res) => {
+    if (!getSettings().privateSpace) throw new HttpError(409, 'private_space_off');
+    const { ids } = parse(z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(1000) }).strict(), req.body);
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected: filed ones fail and stay */ }
+    const r = await moveInsuranceLeftovers(ids, deps);
+    syncPolicies(getSettings(), clock());
+    res.json(r);
   }));
 
   // ---------- accountant packages ----------

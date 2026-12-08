@@ -9,7 +9,7 @@ import { createApp } from '../server/app.js';
 import type { ApiContext } from '../server/routes.js';
 import { resetLoginLimiter } from '../server/auth.js';
 import { ImageError, jpegInfo, jpegToPdf } from '../server/core/imagePdf.js';
-import { getEmail, getItem, getItemPdf, listItems } from '../server/core/items.js';
+import { createEmail, createItem, getEmail, getItem, getItemPdf, listItems, setItemKind, setItemSpace, transition } from '../server/core/items.js';
 import { extractPdfText } from '../server/core/pdfText.js';
 import { recipeHistory, setVendorStatus } from '../server/core/recipeStore.js';
 import type { Deps, ExtractedFields } from '../server/core/types.js';
@@ -20,7 +20,7 @@ import { markHandledIfComplete } from '../server/sources/gmail.js';
 import { UploadError, bodyToPdf, createUpload, toPdf } from '../server/sources/upload.js';
 import { addThingFromItem, thingOfItem } from '../server/core/things.js';
 import { policyOfItem } from '../server/core/policies.js';
-import { INSURANCE_MAIL_MAX, insuranceMailQuery, searchInsuranceMail } from '../server/core/insuranceMail.js';
+import { INSURANCE_MAIL_MAX, insuranceLeftovers, insuranceMailQuery, moveInsuranceLeftovers, searchInsuranceMail } from '../server/core/insuranceMail.js';
 import { ingestMessage } from '../server/sources/gmail.js';
 
 process.env.SECRET_KEY = 'test-key-for-unit-tests-only-0123456789';
@@ -265,7 +265,7 @@ test('the insurance mail search reads matching mail not collected before, and ru
     searchMessages: async (q: string) => { query = q; return ['m-old', 'm-new']; },
     fetchMessage: async (mid: string) => {
       fetched.push(mid);
-      return { id: mid, threadId: 't', sender: 'policy@insurer.test', subject: 'פוליסת ביטוח רכב', receivedAt: NOW.toISOString(), pdfs: [{ name: 'policy.pdf', data: jpegToPdf(JPEG) }], html: '', text: '' };
+      return { id: mid, threadId: 't', sender: 'policy@insurer.test', subject: 'פוליסת ביטוח רכב', receivedAt: NOW.toISOString(), pdfs: mid === 'm-new' ? [{ name: 'policy.pdf', data: jpegToPdf(JPEG) }] : [], html: '', text: '' };
     },
   } as unknown as GmailSource;
   await ingestMessage(gmail, 'm-old', 'ongoing');
@@ -274,9 +274,61 @@ test('the insurance mail search reads matching mail not collected before, and ru
   assert.deepEqual(r, { matched: 2, added: 1, documents: 1, failed: 0 });
   assert.deepEqual(fetched, ['m-new']);
   assert.equal(getEmail('m-new')?.mode, 'manual');
-  assert.notEqual(listItems({ messageId: 'm-new' })[0].state, 'queued');
+  const [found] = listItems({ messageId: 'm-new' });
+  // A scan has no words to tell by: kept as a private insurance paper, never a business document.
+  assert.deepEqual([found!.state, found!.kind, found!.spaceOverride], ['ignored', 'insurance', 'private']);
   assert.match(query, /subject:\(.*פוליסה.*\) OR filename:/);
   assert.match(query, /has:attachment .*after:2023\/06\/15/);
   assert.ok(INSURANCE_MAIL_MAX > 0);
   assert.match(insuranceMailQuery(new Date('2025-01-02T00:00:00Z')), /after:2025\/01\/02$/);
+});
+
+test('the insurance mail search keeps only insurance papers, on the private side; anything else is set aside', async () => {
+  const files: Record<string, string> = {
+    'policy.pdf': 'הראל חברה לביטוח\nפוליסה מספר 123456789\nתקופת הביטוח מ-01/03/2026 עד 28/02/2027',
+    'receipt.pdf': 'הראל חברה לביטוח\nקבלה על תשלום פרמיה\nסה"כ 320.00',
+    'flyer.pdf': 'Summer sale at the mall\nInvoice 77\nTotal 99.00',
+  };
+  const gmail = {
+    searchMessages: async () => ['m1'],
+    fetchMessage: async (mid: string) => ({
+      id: mid, threadId: 't', sender: 'policy@insurer.test', subject: 'פוליסת ביטוח דירה', receivedAt: NOW.toISOString(),
+      pdfs: Object.keys(files).map((name) => ({ name, data: Buffer.from(`%PDF-x ${name}`) })), html: '', text: '',
+    }),
+  } as unknown as GmailSource;
+  const calls: AiRequest[] = [];
+  const d: Deps = { ...deps(fakeAi(calls)), extractText: async (pdf) => ({ text: files[pdf.toString().slice(7)]!, pages: 1, isScan: false }) };
+  const r = await searchInsuranceMail(gmail, d);
+  assert.deepEqual(r, { matched: 1, added: 1, documents: 2, failed: 0 });
+  const got = Object.fromEntries(listItems({ messageId: 'm1' }).map((i) => [i.attachmentName, [i.state, i.kind, i.spaceOverride]]));
+  assert.deepEqual(got, {
+    'policy.pdf': ['ignored', 'insurance', 'private'],
+    'receipt.pdf': ['ignored', 'insurance', 'private'],
+    'flyer.pdf': ['dismissed', 'expense', 'private'],
+  });
+  assert.equal(listItems({ space: 'business' }).length, 0);
+  assert.equal(calls.length, 0, 'no invoice reading spent on them');
+});
+
+test('insurance papers an earlier search left on the business side are found and moved to the private side', async () => {
+  const doc = (mid: string, subject: string, mode: 'manual' | 'ongoing', name = 'doc.pdf') => {
+    if (!getEmail(mid)) createEmail({ messageId: mid, threadId: 't', sender: 'x@insurer.test', subject, receivedAt: NOW.toISOString(), mode });
+    const { id } = createItem(mid, name, Buffer.from(`%PDF-x ${mid} ${name}`));
+    transition(id, 'done');
+    return id;
+  };
+  const policyMail = doc('m1', 'פוליסת ביטוח רכב', 'manual');
+  const byFile = doc('m2', 'מסמכים', 'manual', 'insurance-policy.pdf');
+  const paper = doc('m3', 'Your bill', 'ongoing');
+  setItemKind(paper, 'insurance');
+  const otherManual = doc('m4', 'Your order', 'manual'); // a missed invoice brought in by hand: business
+  const ongoing = doc('m5', 'חידוש ביטוח', 'ongoing'); // the ongoing collection's: business
+  const alreadyPrivate = doc('m6', 'פוליסת ביטוח דירה', 'manual');
+  setItemSpace(alreadyPrivate, 'private');
+  assert.deepEqual(insuranceLeftovers().map((l) => l.id).sort(), [policyMail, byFile, paper].sort());
+
+  const r = await moveInsuranceLeftovers([policyMail, byFile, paper, otherManual], null);
+  assert.deepEqual(r, { moved: 3, filesMoved: 0, sentBefore: 0, failed: 0 });
+  assert.deepEqual(insuranceLeftovers(), []);
+  assert.deepEqual([policyMail, byFile, paper, otherManual, ongoing].map((id) => getItem(id)!.space), ['private', 'private', 'private', 'business', 'business']);
 });
