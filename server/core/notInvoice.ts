@@ -25,6 +25,15 @@ export function notInvoiceKind(text: string): 'quote' | 'insurance' | null {
   return null;
 }
 
+/**
+ * Whether a paper's title is about insurance at all (a policy, its renewal, an endorsement, a premium receipt), tax
+ * document or not. Used only for mail that was already searched out as insurance mail.
+ */
+export function mentionsInsurance(text: string): boolean {
+  const head = text.slice(0, HEAD_CHARS);
+  return INSURANCE.test(head) || /ביטוח|insurance|insurer/iu.test(head);
+}
+
 /** A free-plan invoice (e.g. Cloudflare's monthly $0.00): nothing to file or book. Credit notes are not zero bills. */
 export function isZeroTotal(f: Pick<ExtractedFields, 'total' | 'docType'>): boolean {
   return f.total !== null && Math.abs(f.total) < 0.005 && f.docType !== 'credit_note';

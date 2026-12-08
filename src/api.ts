@@ -86,6 +86,8 @@ export interface Policy {
   policyNumber: string | null; startsAt: string | null; endsAt: string | null; premium: number | null;
   premiumPeriod: 'year' | 'month' | null; currency: string | null; notes: string | null;
   source: 'auto' | 'manual'; createdAt: string; updatedAt: string; hasPdf: boolean;
+  /** The paper behind it: its file name and when it arrived. */
+  docName: string | null; docDate: string | null;
   /** Made from a paper the AI has not read yet. */
   aiPending: boolean;
 }
@@ -380,6 +382,7 @@ export const api = {
   addPolicy: (f: PolicyFields) => send<Policy>('POST', '/api/policies', f),
   savePolicy: (id: number, f: Partial<PolicyFields>) => send<Policy>('PUT', `/api/policies/${id}`, f),
   removePolicy: (id: number) => del<{ ok: true }>(`/api/policies/${id}`),
+  removePolicies: (ids: number[]) => send<{ removed: number }>('POST', '/api/policies/remove', { ids }),
   rescanPrivate: () => send<PrivateRescan>('POST', '/api/private/rescan'),
   rescanStatus: (quiet = true) => get<{ running: boolean; pending: number }>('/api/private/rescan', quiet),
   insuranceMail: () => send<InsuranceMail>('POST', '/api/private/insurance-mail'),

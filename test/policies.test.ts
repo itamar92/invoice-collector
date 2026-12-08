@@ -5,7 +5,7 @@ import { openDb, getDb } from '../server/db.js';
 import { createEmail, createItem } from '../server/core/items.js';
 import { listNotifications, sendReminders } from '../server/core/notifications.js';
 import {
-  addPolicy, addPolicyFromItem, getPolicy, listPolicies, policyOfItem, readPoliciesWithAi, readPolicyText, removePolicy, rescanPolicies, syncPolicies,
+  addPolicy, addPolicyFromItem, getPolicy, listPolicies, policyOfItem, readPoliciesWithAi, readPolicyText, removePolicies, removePolicy, rescanPolicies, syncPolicies,
   updatePolicy,
 } from '../server/core/policies.js';
 import { AiOutputError, AiUnavailableError, type AiProvider, type AiRequest } from '../server/ai/provider.js';
@@ -179,4 +179,17 @@ test('a rescan finds policies among documents not marked as insurance, and leave
   assert.equal(policyOfItem(bill), null);
   assert.equal(policyOfItem(removed)?.hidden, true);
   assert.equal(rescanPolicies(SET, NOW), 0, 'once');
+});
+
+test('several policies are removed at once: paper ones hidden, typed ones deleted', () => {
+  const car = paper(CAR);
+  syncPolicies(SET, NOW);
+  const fromPaper = policyOfItem(car)!.id;
+  const typed = addPolicy({ subject: 'health', name: 'ביטוח בריאות משלים' }, NOW);
+  const kept = addPolicy({ subject: 'home', name: 'ביטוח דירה' }, NOW);
+  assert.equal(removePolicies([fromPaper, typed.id, 9999], NOW), 2);
+  assert.deepEqual(listPolicies().map((p) => p.id), [kept.id]);
+  assert.deepEqual(policyOfItem(car), { id: fromPaper, hidden: true });
+  syncPolicies(SET, NOW);
+  assert.deepEqual(listPolicies().map((p) => p.id), [kept.id]);
 });

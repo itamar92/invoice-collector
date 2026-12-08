@@ -42,7 +42,7 @@ import {
   thingsAiPending, updateThing,
 } from './core/things.js';
 import {
-  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicy, rereadPolicyOfItem,
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicies, removePolicy, rereadPolicyOfItem,
   rescanPolicies, syncPolicies, updatePolicy,
 } from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
@@ -1014,6 +1014,11 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const policy = updatePolicy(policyId(req), parse(PolicyFields.partial(), req.body), clock());
     if (!policy) throw notFound('policy');
     res.json(policy);
+  }));
+  // Several at once (the page's selection); the papers themselves stay where they are.
+  r.post('/policies/remove', wrap((req, res) => {
+    const { ids } = parse(z.object({ ids: z.array(z.number().int()).min(1).max(500) }).strict(), req.body);
+    res.json({ removed: removePolicies(ids, clock()) });
   }));
   r.delete('/policies/:id', wrap((req, res) => {
     if (!removePolicy(policyId(req), clock())) throw notFound('policy');

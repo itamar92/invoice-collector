@@ -20,6 +20,8 @@ export interface Policy {
   policyNumber: string | null; startsAt: string | null; endsAt: string | null; premium: number | null;
   premiumPeriod: 'year' | 'month' | null; currency: string | null; notes: string | null;
   source: 'auto' | 'manual'; createdAt: string; updatedAt: string; hasPdf: boolean;
+  /** The paper behind it (its file name, and when it arrived), for listing a policy's papers together. */
+  docName: string | null; docDate: string | null;
   /** Made from a paper the AI has not read yet (it will, on the worker's next pass). */
   aiPending: boolean;
 }
@@ -73,7 +75,9 @@ export function readPolicyText(text: string): Pick<Policy, 'subject' | 'insurer'
 }
 
 // ---------- storage ----------
-const SELECT = `SELECT p.*, i.pdf IS NOT NULL AS has_pdf FROM policies p LEFT JOIN items i ON i.id = p.item_id`;
+const SELECT = `SELECT p.*, i.pdf IS NOT NULL AS has_pdf, i.attachment_name AS doc_name,
+  COALESCE(e.received_at, i.created_at) AS doc_date
+  FROM policies p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN emails e ON e.message_id = i.message_id`;
 function rowToPolicy(r: Record<string, unknown>): Policy {
   return {
     id: r.id as number, itemId: r.item_id as string | null, subject: r.subject as PolicySubject, name: r.name as string,
@@ -81,6 +85,7 @@ function rowToPolicy(r: Record<string, unknown>): Policy {
     endsAt: r.ends_at as string | null, premium: r.premium as number | null, premiumPeriod: r.premium_period as Policy['premiumPeriod'],
     currency: r.currency as string | null, notes: r.notes as string | null, source: r.source as Policy['source'],
     createdAt: r.created_at as string, updatedAt: r.updated_at as string, hasPdf: r.has_pdf === 1,
+    docName: (r.doc_name as string | null) ?? null, docDate: (r.doc_date as string | null) ?? null,
     aiPending: r.item_id != null && r.ai_read == null && r.edited_at == null,
   };
 }
@@ -186,6 +191,11 @@ export function removePolicy(id: number, now: Date): boolean {
   if (p.itemId) getDb().prepare('UPDATE policies SET hidden = 1, updated_at = ? WHERE id = ?').run(now.toISOString(), id);
   else getDb().prepare('DELETE FROM policies WHERE id = ?').run(id);
   return true;
+}
+
+/** Removes several policies at once (see removePolicy). Returns how many were found. */
+export function removePolicies(ids: number[], now: Date): number {
+  return getDb().transaction(() => ids.filter((id) => removePolicy(id, now)).length)();
 }
 
 // ---------- reading a paper with the AI ----------

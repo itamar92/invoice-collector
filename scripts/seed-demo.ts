@@ -190,6 +190,8 @@ const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().s
 addPolicy({ subject: 'car', name: 'מקיף וחובה - רכב משפחתי', insurer: 'ביטוח לדוגמה', policyNumber: '12-345678-26', startsAt: day(-345), endsAt: day(20), premium: 3200, premiumPeriod: 'year', currency: 'ILS' }, new Date());
 addPolicy({ subject: 'car', name: 'מקיף וחובה - רכב משפחתי', insurer: 'ביטוח לדוגמה', policyNumber: '12-345678-25', startsAt: day(-710), endsAt: day(-346), premium: 3050, premiumPeriod: 'year', currency: 'ILS' }, new Date());
 addPolicy({ subject: 'home', name: 'ביטוח דירה ותכולה', insurer: 'מבטחים לדוגמה', policyNumber: '998877', startsAt: day(-120), endsAt: day(245), premium: 1450, premiumPeriod: 'year', currency: 'ILS', notes: 'השתתפות עצמית בנזקי מים: 850 ₪' }, new Date());
+// An endorsement of the same home policy (its number written differently): shown on the same card.
+addPolicy({ subject: 'home', name: 'תוספת לפוליסה - מחסן', insurer: 'מבטחים לדוגמה', policyNumber: '0-998877', startsAt: day(-60) }, new Date());
 addPolicy({ subject: 'health', name: 'ביטוח בריאות משלים', insurer: 'בריאות לדוגמה', premium: 189, premiumPeriod: 'month', currency: 'ILS' }, new Date());
 seedItem({ vendor: newsletter, state: 'ignored' });
 seedItem({ vendor: clinic, state: 'dismissed', total: 180 });
