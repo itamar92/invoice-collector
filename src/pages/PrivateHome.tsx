@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import type { Item, Policy, PrivateRescan, Thing } from '../api.js';
 import { inForce, PolicyChip, policyState } from './Insurance.js';
+import { ScanPaper } from '../components/ScanPaper.js';
 import { matchesThing, WarrantyChip, warrantyOf } from '../components/Things.js';
-import { Avatar, Button, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useAction, useApp, useLoad } from '../components/ui.js';
+import { useUploadReceipt } from '../components/UploadReceipt.js';
+import { AiThinking, Avatar, Button, Card, ErrorText, fmtDate, fmtMoney, Icon, inputCls, itemTitle, Loading, PageTitle, rowCls, useAction, useApp, useLoad } from '../components/ui.js';
 import type { IconName } from '../components/ui.js';
 import { t } from '../i18n/he.js';
 
@@ -101,6 +103,49 @@ function useRescan(onProgress: () => Promise<unknown>) {
 }
 
 /**
+ * Handing in a private document: a file (PDF or photo) from the device, or a paper scanned with the camera a page at
+ * a time. Either way it is filed on the private side, read right away, and the owner lands on it.
+ */
+function AddDocument() {
+  const upload = useUploadReceipt('private');
+  const navigate = useNavigate();
+  const { refreshSummary } = useApp();
+  const [scanning, setScanning] = useState(false);
+  const [reading, setReading] = useState(false);
+  return (
+    <>
+      {scanning ? (
+        <ScanPaper title={t('scan.title')} saveLabel={t('scan.save')} onClose={() => setScanning(false)}
+          onSave={async (paper) => {
+            setReading(true);
+            try {
+              const r = await api.upload(paper.body, paper.name, { space: 'private', pages: paper.pages });
+              await refreshSummary();
+              navigate(`/items/${r.id}`, { state: { uploaded: r.duplicate ? 'duplicate' : 'new' } });
+            } finally { setReading(false); }
+          }} />
+      ) : (
+        <div className="grid grid-cols-2 gap-3">
+          <button type="button" onClick={() => setScanning(true)} disabled={upload.busy}
+            className="panel flex min-h-16 items-center gap-3 text-start transition-transform hover:-translate-y-0.5 disabled:opacity-60">
+            <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-2xl bg-accent-tint text-accent-deep"><Icon name="camera" /></span>
+            <span><span className="block font-semibold">{t('private.add.scan')}</span><span className="block text-[13px] text-muted">{t('private.add.scanHint')}</span></span>
+          </button>
+          <button type="button" onClick={upload.pick} disabled={upload.busy}
+            className="panel flex min-h-16 items-center gap-3 text-start transition-transform hover:-translate-y-0.5 disabled:opacity-60">
+            <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-2xl bg-accent-tint text-accent-deep"><Icon name="folder" /></span>
+            <span><span className="block font-semibold">{t('private.add.file')}</span><span className="block text-[13px] text-muted">{t('private.add.fileHint')}</span></span>
+          </button>
+        </div>
+      )}
+      {(reading || upload.busy) && <AiThinking title={t('upload.busy')} hint={t('upload.busyHint')} />}
+      <ErrorText>{upload.error}</ErrorText>
+      {upload.input}
+    </>
+  );
+}
+
+/**
  * The private side's home: a place to find things, not a queue. Search first; then what needs a look
  * (a warranty about to end), then the latest purchases and documents.
  */
@@ -134,6 +179,7 @@ export default function PrivateHome() {
           <Icon name="refresh" className="size-4" />{t('private.rescan')}
         </Button>
       }>{t('private.home.title')}</PageTitle>
+      <AddDocument />
       {rescan.message && <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{rescan.message}</p>}
       <ErrorText>{rescan.act.error}</ErrorText>
       <label className="relative block">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import { api } from '../api.js';
-import type { Policy, PolicyFields, PolicySubject } from '../api.js';
+import type { InsuranceMail, Policy, PolicyFields, PolicySubject } from '../api.js';
 import { Button, ErrorText, Field, fmtDate, fmtMoney, Icon, inputCls, Loading, PageTitle, useAction, useApp, useLoad } from '../components/ui.js';
 import type { IconName } from '../components/ui.js';
 import { t } from '../i18n/he.js';
@@ -35,12 +35,41 @@ export function PolicyChip({ policy }: { policy: Policy }) {
 const premiumText = (p: Policy) => (p.premium == null ? null
   : `${fmtMoney(p.premium, p.currency)}${p.premiumPeriod ? ` ${t(`ins.per.${p.premiumPeriod}`)}` : ''}`);
 
+/**
+ * Looks through the mailbox for insurance papers (the ongoing collection leaves them out). It runs in the
+ * background; while it does, the list is refreshed every few seconds so the new policies show up.
+ */
+function useMailSearch(onProgress: () => Promise<unknown> | void) {
+  const act = useAction();
+  const [state, setState] = useState<InsuranceMail | null>(null);
+  const [asked, setAsked] = useState(false);
+  // A search started earlier (another tab, a reload) is still going: follow it too.
+  useEffect(() => { void api.insuranceMailStatus().then((s) => { if (s.running) setState(s); }).catch(() => {}); }, []);
+  const running = !!state?.running;
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      void api.insuranceMailStatus().then(async (s) => { setState(s); await onProgress(); }).catch(() => setState(null));
+    }, 3000);
+    return () => clearInterval(id);
+  }, [running, onProgress]);
+  const start = () => act.run(async () => { setAsked(true); setState(await api.insuranceMail()); }, 'mail');
+  const r = state?.result;
+  const message = !state ? null
+    : state.running ? (r ? t('ins.mail.running', { n: r.added, of: Math.min(r.matched, 150) }) : t('ins.mail.searching'))
+      : state.error ? null
+        : asked && r ? (r.matched === 0 ? t('ins.mail.none') : t('ins.mail.done', { m: r.matched, n: r.added, p: state.policiesAdded })) : null;
+  const error = act.error ?? (state?.error ? `${t('ins.mail.failed')} (${state.error})` : null);
+  return { act, running, message, error, start };
+}
+
 /** Insurance: a card per subject with the policy in force on top and the older ones folded beneath. */
 export default function Insurance() {
   const { settings } = useApp();
   const { hash } = useLocation();
   const list = useLoad(() => api.policies());
   const [adding, setAdding] = useState(false);
+  const mail = useMailSearch(list.reload);
   const policies = list.data?.policies ?? [];
   const loaded = !!list.data;
   useEffect(() => { if (loaded && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'center' }); }, [loaded, hash]);
@@ -49,8 +78,16 @@ export default function Insurance() {
 
   return (
     <div className="space-y-4">
-      <PageTitle actions={!adding && <Button onClick={() => setAdding(true)}><Icon name="addHome" />{t('ins.add')}</Button>}>{t('nav.insurance')}</PageTitle>
+      <PageTitle actions={!adding && (
+        <>
+          <Button variant="secondary" title={t('ins.mail.hint')} loading={mail.act.is('mail') || mail.running} disabled={mail.act.busy || mail.running}
+            onClick={() => void mail.start()}><Icon name="mail" className="size-4" />{t('ins.mail')}</Button>
+          <Button onClick={() => setAdding(true)}><Icon name="addHome" />{t('ins.add')}</Button>
+        </>
+      )}>{t('nav.insurance')}</PageTitle>
       <p className="text-sm text-muted">{t('ins.intro')}</p>
+      {mail.message && <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{mail.message}</p>}
+      <ErrorText>{mail.error}</ErrorText>
       <ErrorText>{list.error}</ErrorText>
       {adding && <div className="panel"><h2 className="display mb-3 text-lg">{t('ins.addTitle')}</h2><PolicyForm onDone={async () => { setAdding(false); await list.reload(); }} onCancel={() => setAdding(false)} /></div>}
       {list.loading && !loaded ? <Loading rows={3} /> : groups.length === 0 ? (
@@ -59,6 +96,11 @@ export default function Insurance() {
             <span aria-hidden="true" className="mx-auto grid size-14 place-items-center rounded-2xl bg-accent-tint text-accent-deep"><Icon name="shield" /></span>
             <p className="display text-lg">{t('ins.emptyTitle')}</p>
             <p className="mx-auto max-w-md text-sm text-muted">{t('ins.empty')}</p>
+            <div className="pt-2">
+              <Button loading={mail.act.is('mail') || mail.running} disabled={mail.act.busy || mail.running} onClick={() => void mail.start()}>
+                <Icon name="mail" className="size-4" />{t('ins.mail')}
+              </Button>
+            </div>
           </div>
         )
       ) : groups.map((g) => {

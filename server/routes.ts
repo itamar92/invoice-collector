@@ -38,12 +38,12 @@ import {
   buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
 } from './core/accountant.js';
 import {
-  addThing, addThingFromItem, listThingTags, listThings, readThingsWithAi, removeThing, rescanThings, syncThings, thingOfItem, thingsAiPending,
-  updateThing,
+  addThing, addThingFromItem, listThingTags, listThings, readThingsWithAi, removeThing, rereadThingsOfItem, rescanThings, syncThings, thingOfItem,
+  thingsAiPending, updateThing,
 } from './core/things.js';
 import {
-  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicy, rescanPolicies,
-  syncPolicies, updatePolicy,
+  addPolicy, addPolicyFromItem, listPolicies, POLICY_SUBJECTS, policyOfItem, readPoliciesWithAi, removePolicy, rereadPolicyOfItem,
+  rescanPolicies, syncPolicies, updatePolicy,
 } from './core/policies.js';
 import { checkCatchup, listCatchup, markCatchup, sendCatchup, type Lookup } from './core/catchup.js';
 import { chooseStorage } from './destinations/storage.js';
@@ -60,7 +60,10 @@ import { downloadPdf, LinkError } from './sources/links.js';
 import { browserAvailable, BrowserUnavailableError, renderPage } from './sources/browser.js';
 import { relayClient, relayConfig, RelayError, type RelayClient } from './sources/relayClient.js';
 import { telegramBotInfo } from './sources/telegram.js';
-import { attachToItem, createUpload, MAX_UPLOAD_BYTES, NotAttachableError, runUpload, UploadError } from './sources/upload.js';
+import {
+  attachToItem, createUpload, MAX_SCAN_PAGES, MAX_UPLOAD_BYTES, NotAttachableError, NotReplaceableError, replaceItem, runUpload, UploadError,
+} from './sources/upload.js';
+import { searchInsuranceMail, type InsuranceMailResult } from './core/insuranceMail.js';
 
 export { sanitizeError };
 
@@ -220,6 +223,14 @@ export const packageJobsDone = async (): Promise<void> => { await Promise.all([.
 /** Private-side rescans whose AI reading is still going, by tenant. */
 const rescanJobs = new Map<string, Promise<void>>();
 export const rescanJobsDone = async (): Promise<void> => { await Promise.all([...rescanJobs.values()]); };
+/** Insurance mail searches, by tenant: the running one, and the last one's outcome until the next starts. */
+const insuranceMailJobs = new Map<string, Promise<void>>();
+const insuranceMailLast = new Map<string, { result: InsuranceMailResult | null; error: string | null; policiesAdded: number }>();
+export const insuranceMailJobsDone = async (): Promise<void> => { await Promise.all([...insuranceMailJobs.values()]); };
+
+/** `?pages=1200,3400`: the byte length of each photo of a scanned paper, in order. */
+const PagesQuery = z.string().regex(/^\d{1,9}(,\d{1,9})*$/).transform((s) => s.split(',').map(Number))
+  .refine((a) => a.length <= MAX_SCAN_PAGES, 'too many pages').optional();
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown): RequestHandler =>
   (req, res, next) => { Promise.resolve().then(() => fn(req, res)).catch(next); };
@@ -342,9 +353,11 @@ export function apiRouter(ctx: ApiContext): express.Router {
   // A photographed paper receipt (JPEG) or a PDF, as the raw request body. Read and filed like an emailed one.
   r.post('/uploads', express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), wrap(async (req, res) => {
     if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'unsupported_file');
-    const { name } = parse(z.object({ name: z.string().max(300).optional() }), req.query);
+    const { name, space, pages } = parse(z.object({
+      name: z.string().max(300).optional(), space: z.enum(['business', 'private']).optional(), pages: PagesQuery,
+    }), req.query);
     let created: { id: string; duplicateOf?: string };
-    try { created = createUpload('upload', name, req.body, clock()); } catch (e) {
+    try { created = createUpload('upload', name, req.body, clock(), { space, pages }); } catch (e) {
       if (e instanceof UploadError) throw new HttpError(e.code === 'too_large' ? 413 : 400, e.code);
       throw e;
     }
@@ -553,6 +566,54 @@ export function apiRouter(ctx: ApiContext): express.Router {
     if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'unsupported_file');
     const { name } = parse(z.object({ name: z.string().max(300).optional() }), req.query);
     res.status(201).json(await attachAndRun(item.id, name, req.body, 'file'));
+  }));
+
+  // A new scan (or file) of a document already on file: the new one takes its place and is read right away; the old
+  // one is dismissed and its filed copy removed from the cloud (recoverable there). Not for one sent to accounting.
+  r.post('/items/:id/replace', express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), wrap(async (req, res) => {
+    if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'unsupported_file');
+    const { name, pages } = parse(z.object({ name: z.string().max(300).optional(), pages: PagesQuery }), req.query);
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    let created: { id: string; old: Item };
+    try { created = replaceItem(item.id, name, req.body, pages); } catch (e) {
+      if (e instanceof UploadError) throw new HttpError(e.code === 'too_large' ? 413 : 400, e.code);
+      if (e instanceof NotReplaceableError) throw new HttpError(409, e.code);
+      throw e;
+    }
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected yet: stays queued for the worker */ }
+    let storage: 'removed' | 'not_found' | 'none' | 'failed' = 'none';
+    if (created.old.storagePath) {
+      if (!deps?.storage.remove) storage = 'failed';
+      else {
+        try { storage = await deps.storage.remove(created.old.storagePath); } catch { storage = 'failed'; }
+      }
+      if (storage === 'removed' || storage === 'not_found') updateItem(item.id, { storagePath: null });
+      noteItem(item.id, `replaced_storage:${storage}`);
+    }
+    const after = await runUpload(created.id, deps);
+    // Its things and policy came along; with the new text in, the AI reads them again (else the worker does).
+    const ai = ctx.getAi ? ctx.getAi() : getAiProvider(getSettings());
+    if (ai) {
+      await rereadPolicyOfItem(created.id, ai, getSettings(), clock()).catch(() => 'failed');
+      await rereadThingsOfItem(created.id, ai, getSettings(), clock()).catch(() => 'failed');
+    }
+    const { text: _text, ...lean } = after;
+    res.status(201).json({ id: created.id, item: lean, storage });
+  }));
+
+  // The AI reads one document again for the private side: whether it is an insurance paper (and the policy's
+  // details), and the things it bought. What the owner saved or removed by hand stays as it is.
+  r.post('/items/:id/reread', wrap(async (req, res) => {
+    const item = getItem(param(req, 'id'));
+    if (!item) throw notFound('item');
+    if (item.state === 'dismissed' || !getItemPdf(item.id)) throw new HttpError(409, 'item_not_rereadable');
+    const settings = getSettings();
+    const ai = ctx.getAi ? ctx.getAi() : getAiProvider(settings);
+    const policy = await rereadPolicyOfItem(item.id, ai, settings, clock());
+    const things = await rereadThingsOfItem(item.id, ai, settings, clock());
+    res.json({ ai: !!ai, policy, things });
   }));
 
   // The owner asks to read one unfiled document again with its vendor's current recipe (no AI).
@@ -989,6 +1050,34 @@ export function apiRouter(ctx: ApiContext): express.Router {
       rescanJobs.set(key, job);
     }
     res.json({ policiesAdded: policies, thingsAdded: things.added, pending: things.pending, ai: !!ai, running: rescanJobs.has(key) });
+  }));
+
+  // ---------- private side: insurance papers in the mailbox ----------
+  // The ongoing collection leaves policy mail out (it is no expense); this searches for it on the owner's request,
+  // in the background, then has the AI read the policies found. GET tells how far it got.
+  r.get('/private/insurance-mail', wrap((_req, res) => {
+    const key = jobKey();
+    res.json({ running: insuranceMailJobs.has(key), ...(insuranceMailLast.get(key) ?? { result: null, error: null, policiesAdded: 0 }) });
+  }));
+  r.post('/private/insurance-mail', wrap((_req, res) => {
+    const settings = getSettings();
+    if (!settings.privateSpace) throw new HttpError(409, 'private_space_off');
+    const { deps, gmail } = live();
+    const key = jobKey();
+    if (!insuranceMailJobs.has(key)) {
+      const state = { result: null as InsuranceMailResult | null, error: null as string | null, policiesAdded: 0 };
+      insuranceMailLast.set(key, state);
+      const job = (async () => {
+        state.result = await searchInsuranceMail(gmail, deps, (r) => { state.result = { ...r }; });
+        state.policiesAdded = rescanPolicies(getSettings(), clock());
+        const ai = ctx.getAi ? ctx.getAi() : getAiProvider(getSettings());
+        if (ai) await readPoliciesWithAi(ai, getSettings(), clock(), 1000);
+      })()
+        .catch((e: unknown) => { state.error = sanitizeError(e instanceof Error ? e.message : 'error') ?? 'error'; })
+        .finally(() => { insuranceMailJobs.delete(key); });
+      insuranceMailJobs.set(key, job);
+    }
+    res.status(202).json({ running: insuranceMailJobs.has(key), ...insuranceMailLast.get(key)! });
   }));
 
   // ---------- accountant packages ----------

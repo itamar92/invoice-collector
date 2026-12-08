@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { EmailLink, ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck, Space } from '../api.js';
+import type { EmailLink, ExtractedFields, ItemDetail as ItemDetailT, ItemState, Reason, Reapplied, RecipeCheck, Reread, Space } from '../api.js';
 import { RecipeCheckView } from '../components/RecipeCheck.js';
+import { ScanPaper } from '../components/ScanPaper.js';
 import { prepare } from '../components/UploadReceipt.js';
 import {
   AiThinking, Button, Card, ErrorText, Field, fmtDateTime, hintCls, Icon, inputCls, itemTitle, Loading, Notice, reasonLabel, rowCls,
@@ -23,6 +24,18 @@ const KEYS: FieldKey[] = [
   'allocationNumber', 'description', 'category',
 ];
 const NUMERIC = new Set<FieldKey>(['total', 'vat', 'net']);
+
+/** What reading a document again did, in one line. */
+function rereadNote(r: Reread): string {
+  if (!r.ai) return t('item.reread.noAi');
+  const parts: string[] = [];
+  if (r.policy === 'read') parts.push(t('item.reread.policy'));
+  if (r.policy === 'kept') parts.push(t('item.reread.policyKept'));
+  if (r.things === 'read') parts.push(t('item.reread.things'));
+  if (r.policy === 'pending' || r.things === 'pending') parts.push(t('item.reread.pending'));
+  if (r.policy === 'failed' || r.things === 'failed') parts.push(t('item.reread.failed'));
+  return parts.length ? parts.join(' ') : t('item.reread.nothing');
+}
 
 const toDraft = (f: ExtractedFields | null): Draft =>
   Object.fromEntries(KEYS.map((k) => [k, f?.[k] == null ? '' : String(f[k])])) as Draft;
@@ -57,6 +70,7 @@ export default function ItemDetail() {
   const act = useAction();
   const [removeOpen, setRemoveOpen] = useState(false);
   const [ignoreVendor, setIgnoreVendor] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   // Arriving straight from an upload: say what happened to the file.
   const uploaded = (useLocation().state as { uploaded?: 'new' | 'duplicate' } | null)?.uploaded;
 
@@ -290,6 +304,38 @@ export default function ItemDetail() {
           )}
         </div>
       )}
+
+      {/* A private document: have the AI read it again, or swap it for a new scan of the paper. */}
+      {split && item.space === 'private' && item.hasPdf && item.state !== 'dismissed' && (replacing ? (
+        <ScanPaper title={t('item.replace.title')} saveLabel={t('item.replace.save')} onClose={() => setReplacing(false)}
+          onSave={async (paper) => {
+            if (item.storagePath && !window.confirm(t('item.replace.confirmFiled'))) return;
+            const r = await api.replace(item.id, paper.body, paper.name, paper.pages);
+            await refreshSummary();
+            setReplacing(false);
+            navigate(`/items/${r.id}`, { replace: true, state: { uploaded: 'new' } });
+          }}>
+          <p className="text-sm text-muted">{t('item.replace.hint')}</p>
+        </ScanPaper>
+      ) : (
+        <div className="panel flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+          <Icon name="refresh" className="text-accent-deep" />
+          <span className="min-w-0 flex-1 text-muted">{t('item.reread.hint')}</span>
+          <Button variant="secondary" loading={act.is('reread')} disabled={act.busy}
+            onClick={() => act.run(async () => {
+              const r = await api.reread(item.id);
+              await refresh(rereadNote(r));
+            }, 'reread')}>
+            <Icon name="refresh" className="size-4" />{t('item.reread')}
+          </Button>
+          {!item.accountingRef && (
+            <Button variant="secondary" disabled={act.busy} onClick={() => setReplacing(true)}>
+              <Icon name="camera" className="size-4" />{t('item.replace')}
+            </Button>
+          )}
+        </div>
+      ))}
+      {act.is('reread') && <AiThinking title={t('item.reread.busy')} />}
 
       {/* Phone: fields first, the document below. Desktop: side by side, the document stays in view. */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">

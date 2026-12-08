@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api.js';
+import type { Space } from '../api.js';
 import { useApp } from './ui.js';
 
 /** Long side of the photo sent to the server: enough for the small print of a long till receipt. */
@@ -43,8 +44,9 @@ export async function prepare(file: File): Promise<Blob> {
 /**
  * Receipt upload from the phone's camera, its photo library or a file. One hidden input serves every button
  * that calls `pick`. After one file the owner lands on its item page; after several, on the full list.
+ * `space`: handed in on that side, it is filed there whatever its vendor (the private side's documents list after several).
  */
-export function useUploadReceipt(): { input: ReactNode; pick: () => void; busy: boolean; error: string | null } {
+export function useUploadReceipt(space?: Space): { input: ReactNode; pick: () => void; busy: boolean; error: string | null } {
   const ref = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,14 +58,14 @@ export function useUploadReceipt(): { input: ReactNode; pick: () => void; busy: 
     setBusy(true); setError(null);
     const done: { id: string; duplicate: boolean }[] = [];
     try {
-      for (const f of files) done.push(await api.upload(await prepare(f), f.name));
+      for (const f of files) done.push(await api.upload(await prepare(f), f.name, { space }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
       await refreshSummary();
       if (done.length === 1) navigate(`/items/${done[0].id}`, { state: { uploaded: done[0].duplicate ? 'duplicate' : 'new' } });
-      else if (done.length > 1) navigate('/invoices');
+      else if (done.length > 1) navigate(space === 'private' ? '/private/docs' : '/invoices');
     }
   };
 

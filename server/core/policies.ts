@@ -225,33 +225,70 @@ export async function readPoliciesWithAi(ai: AiProvider, settings: Settings, now
       ORDER BY id LIMIT ?`).pluck().all(limit) as number[];
   let read = 0;
   for (const id of due) {
-    const before = getPolicy(id);
-    if (!before?.itemId) continue;
-    const item = getItem(before.itemId);
-    const pdf = getItemPdf(before.itemId);
-    const text = item?.text ?? '';
-    if (!item || (!text.trim() && !(pdf && ai.supportsPdf))) {
-      getDb().prepare(`UPDATE policies SET ai_read = 'failed' WHERE id = ?`).run(id);
-      continue;
-    }
-    let fields: AiPolicyFields;
-    try {
-      fields = await aiReadPolicy(ai, { text, pdf: pdf ?? undefined, isScan: !text.trim() }, { purpose: 'policy', itemId: before.itemId });
-    } catch (e) {
-      if (e instanceof AiUnavailableError) break;
-      getDb().prepare(`UPDATE policies SET ai_read = 'failed' WHERE id = ?`).run(id);
-      continue;
-    }
-    const p = mergeAiPolicy(before, fields, settings);
-    const again = p.endsAt !== before.endsAt ? ', reminded_at = NULL' : '';
-    // The owner may have saved the policy while the AI was reading: then theirs stands.
-    getDb().prepare(
-      `UPDATE policies SET subject = ?, name = ?, insurer = ?, policy_number = ?, starts_at = ?, ends_at = ?, premium = ?,
-         premium_period = ?, currency = ?, notes = ?, ai_read = 'done', updated_at = ?${again}
-       WHERE id = ? AND edited_at IS NULL`)
-      .run(p.subject, p.name, p.insurer ?? null, p.policyNumber ?? null, p.startsAt ?? null, p.endsAt ?? null, p.premium ?? null,
-        p.premiumPeriod ?? null, p.currency ?? null, p.notes ?? null, now.toISOString(), id);
-    read++;
+    const r = await readOnePolicy(ai, settings, now, id);
+    if (r === 'unavailable') break;
+    if (r === 'done') read++;
   }
   return read;
+}
+
+/**
+ * The AI reads one policy's paper. 'unavailable': the AI could not be reached (the policy is tried again later);
+ * 'failed': nothing to read or nonsense back (it keeps what the patterns found).
+ */
+async function readOnePolicy(ai: AiProvider, settings: Settings, now: Date, id: number): Promise<'done' | 'failed' | 'unavailable'> {
+  const before = getPolicy(id);
+  if (!before?.itemId) return 'failed';
+  const item = getItem(before.itemId);
+  const pdf = getItemPdf(before.itemId);
+  const text = item?.text ?? '';
+  if (!item || (!text.trim() && !(pdf && ai.supportsPdf))) {
+    getDb().prepare(`UPDATE policies SET ai_read = 'failed' WHERE id = ?`).run(id);
+    return 'failed';
+  }
+  let fields: AiPolicyFields;
+  try {
+    fields = await aiReadPolicy(ai, { text, pdf: pdf ?? undefined, isScan: !text.trim() }, { purpose: 'policy', itemId: before.itemId });
+  } catch (e) {
+    if (e instanceof AiUnavailableError) return 'unavailable';
+    getDb().prepare(`UPDATE policies SET ai_read = 'failed' WHERE id = ?`).run(id);
+    return 'failed';
+  }
+  const p = mergeAiPolicy(before, fields, settings);
+  const again = p.endsAt !== before.endsAt ? ', reminded_at = NULL' : '';
+  // The owner may have saved the policy while the AI was reading: then theirs stands.
+  getDb().prepare(
+    `UPDATE policies SET subject = ?, name = ?, insurer = ?, policy_number = ?, starts_at = ?, ends_at = ?, premium = ?,
+       premium_period = ?, currency = ?, notes = ?, ai_read = 'done', updated_at = ?${again}
+     WHERE id = ? AND edited_at IS NULL`)
+    .run(p.subject, p.name, p.insurer ?? null, p.policyNumber ?? null, p.startsAt ?? null, p.endsAt ?? null, p.premium ?? null,
+      p.premiumPeriod ?? null, p.currency ?? null, p.notes ?? null, now.toISOString(), id);
+  return 'done';
+}
+
+/**
+ * Reads one document again for insurance: a paper that reads like a policy (or is marked as one) gets its policy if
+ * it has none, and the AI reads that policy again unless the owner edited or removed it. Returns the policy's state.
+ */
+export async function rereadPolicyOfItem(
+  itemId: string, ai: AiProvider | null, settings: Settings, now: Date,
+): Promise<'none' | 'kept' | 'read' | 'pending' | 'failed'> {
+  const item = getItem(itemId);
+  if (!item) return 'none';
+  let have = policyOfItem(itemId);
+  if (!have && item.state !== 'dismissed' && getItemPdf(itemId)) {
+    const text = item.text ?? '';
+    const read = readPolicyText(text);
+    if (item.kind === 'insurance' || notInvoiceKind(text) === 'insurance' || (read.startsAt && read.endsAt)) {
+      const start = fromItem(itemId, settings);
+      if (start) { insert(itemId, start, 'auto', now); have = policyOfItem(itemId); }
+    }
+  }
+  if (!have) return 'none';
+  const p = getDb().prepare('SELECT hidden, edited_at FROM policies WHERE id = ?').get(have.id) as { hidden: number; edited_at: string | null };
+  if (p.hidden === 1 || p.edited_at != null) return 'kept';
+  getDb().prepare('UPDATE policies SET ai_read = NULL WHERE id = ?').run(have.id);
+  if (!ai) return 'pending';
+  const r = await readOnePolicy(ai, settings, now, have.id);
+  return r === 'done' ? 'read' : r === 'unavailable' ? 'pending' : 'failed';
 }
