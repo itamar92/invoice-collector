@@ -27,10 +27,10 @@
     },
     {
       "name": "invoice-collector-local",
-      "runtimeExecutable": "sh",
+      "runtimeExecutable": "npm",
       "runtimeArgs": [
-        "-c",
-        "npm run build && NODE_ENV=production npx tsx server.ts"
+        "run",
+        "local"
       ],
       "port": 3100
     }

@@ -50,6 +50,9 @@ npm run dev          # API on :3100
 npm run dev:ui       # Vite on :5173, proxies /api
 ```
 
+To test against real Gmail, Dropbox, an AI provider and Morning's sandbox on your machine, see
+[docs/LOCAL.md](docs/LOCAL.md) (`npm run local:check`, then `npm run local`).
+
 ## License
 
 MIT (see [LICENSE](LICENSE)).
