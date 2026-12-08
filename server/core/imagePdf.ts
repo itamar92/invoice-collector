@@ -76,28 +76,48 @@ const COLOR_SPACE: Record<number, string> = { 1: '/DeviceGray', 3: '/DeviceRGB',
  * orientation. The output depends only on the input bytes, so the same photo always gives the same file.
  */
 export function jpegToPdf(jpeg: Buffer): Buffer {
+  return pagesPdf([jpegPage(jpeg)]);
+}
+
+/** One page's image: its size, the page turn and the image stream with its dictionary. */
+interface PageImage { width: number; height: number; rotate: number; dict: string; data: Buffer }
+
+function jpegPage(jpeg: Buffer): PageImage {
   const info = jpegInfo(jpeg);
   // Adobe CMYK JPEGs store inverted values.
   const decode = info.components === 4 ? ' /Decode [1 0 1 0 1 0 1 0]' : '';
-  return imagePdf(info.width, info.height, ROTATE[info.orientation],
-    `/ColorSpace ${COLOR_SPACE[info.components]} /BitsPerComponent 8 /Filter /DCTDecode${decode}`, jpeg);
+  return {
+    width: info.width, height: info.height, rotate: ROTATE[info.orientation], data: jpeg,
+    dict: `/ColorSpace ${COLOR_SPACE[info.components]} /BitsPerComponent 8 /Filter /DCTDecode${decode}`,
+  };
 }
 
-/** One page sized to the image (long side A4 height) showing it full-page; `dict` describes the image stream. */
-function imagePdf(width: number, height: number, rotate: number, dict: string, data: Buffer): Buffer {
-  const scale = PAGE_LONG_SIDE / Math.max(width, height);
-  const w = +(width * scale).toFixed(2);
-  const h = +(height * scale).toFixed(2);
-  const content = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
+/**
+ * A page per image, each sized to its image (long side A4 height) and showing it full-page. One image gives the
+ * same bytes the one-page writer always gave, so an upload's duplicate check still knows older uploads.
+ */
+function pagesPdf(pages: PageImage[]): Buffer {
+  if (pages.length === 0) throw new ImageError('no pages');
+  // Objects: 1 catalog, 2 pages, then per page: page, image, content.
+  const pageRef = (i: number) => 3 + i * 3;
   const objects: (string | Buffer)[][] = [
     ['<< /Type /Catalog /Pages 2 0 R >>'],
-    ['<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
-    [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Rotate ${rotate} `
-      + '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>'],
-    [`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} ${dict} `
-      + `/Length ${data.length} >>\nstream\n`, data, '\nendstream'],
-    [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`],
+    [`<< /Type /Pages /Kids [${pages.map((_, i) => `${pageRef(i)} 0 R`).join(' ')}] /Count ${pages.length} >>`],
   ];
+  pages.forEach(({ width, height, rotate, dict, data }, i) => {
+    const scale = PAGE_LONG_SIDE / Math.max(width, height);
+    const w = +(width * scale).toFixed(2);
+    const h = +(height * scale).toFixed(2);
+    const content = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
+    const ref = pageRef(i);
+    objects.push(
+      [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Rotate ${rotate} `
+        + `/Resources << /XObject << /Im0 ${ref + 1} 0 R >> >> /Contents ${ref + 2} 0 R >>`],
+      [`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} ${dict} `
+        + `/Length ${data.length} >>\nstream\n`, data, '\nendstream'],
+      [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`],
+    );
+  });
 
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
   let size = chunks[0].length;
@@ -259,15 +279,29 @@ export function decodePng(data: Buffer): DecodedImage {
 
 /** A PNG in a one-page PDF (decoded, transparency on white, recompressed losslessly). Deterministic. */
 export function pngToPdf(png: Buffer): Buffer {
-  const img = decodePng(png);
-  return imagePdf(img.width, img.height, 0,
-    `/ColorSpace ${img.gray ? '/DeviceGray' : '/DeviceRGB'} /BitsPerComponent 8 /Filter /FlateDecode`,
-    deflateSync(img.pixels));
+  return pagesPdf([pngPage(png)]);
 }
+
+function pngPage(png: Buffer): PageImage {
+  const img = decodePng(png);
+  return {
+    width: img.width, height: img.height, rotate: 0, data: deflateSync(img.pixels),
+    dict: `/ColorSpace ${img.gray ? '/DeviceGray' : '/DeviceRGB'} /BitsPerComponent 8 /Filter /FlateDecode`,
+  };
+}
+
+const imagePage = (data: Buffer): PageImage => {
+  if (isJpeg(data)) return jpegPage(data);
+  if (isPng(data)) return pngPage(data);
+  throw new ImageError('not a JPEG or PNG image');
+};
 
 /** A JPEG or PNG image as a one-page PDF; anything else throws ImageError. */
 export function imageToPdf(data: Buffer): Buffer {
-  if (isJpeg(data)) return jpegToPdf(data);
-  if (isPng(data)) return pngToPdf(data);
-  throw new ImageError('not a JPEG or PNG image');
+  return pagesPdf([imagePage(data)]);
+}
+
+/** Photos of a paper's pages (JPEG or PNG), in order, as one PDF with a page each. */
+export function imagesToPdf(images: Buffer[]): Buffer {
+  return pagesPdf(images.map(imagePage));
 }

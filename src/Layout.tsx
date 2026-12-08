@@ -136,10 +136,11 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   const run = useAction();
-  const upload = useUploadReceipt();
   const install = useInstallApp();
   const split = !!settings?.settings.privateSpace;
   const side = useSide(split);
+  // On the private side a document handed in is a private one, whatever its vendor.
+  const upload = useUploadReceipt(split && side === 'private' ? 'private' : undefined);
   // Morning is the business side's concern only.
   const problems = (settings ? connectionProblems(settings) : []).filter((name) => side === 'business' || name !== t('conn.morning'));
   const active = !!settings?.settings.setupComplete && !!settings?.settings.backfillDone;

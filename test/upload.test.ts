@@ -17,7 +17,11 @@ import type { AiProvider, AiRequest } from '../server/ai/provider.js';
 import { getSettings } from '../server/settings.js';
 import type { GmailSource } from '../server/sources/gmail.js';
 import { markHandledIfComplete } from '../server/sources/gmail.js';
-import { UploadError, createUpload, toPdf } from '../server/sources/upload.js';
+import { UploadError, bodyToPdf, createUpload, toPdf } from '../server/sources/upload.js';
+import { addThingFromItem, thingOfItem } from '../server/core/things.js';
+import { policyOfItem } from '../server/core/policies.js';
+import { INSURANCE_MAIL_MAX, insuranceMailQuery, searchInsuranceMail } from '../server/core/insuranceMail.js';
+import { ingestMessage } from '../server/sources/gmail.js';
 
 process.env.SECRET_KEY = 'test-key-for-unit-tests-only-0123456789';
 process.env.APP_PASSWORD = 'correct horse';
@@ -60,7 +64,9 @@ async function boot(over: Partial<ApiContext> = {}) {
     fetch(`${base}/api/uploads?name=${encodeURIComponent(name)}`, {
       method: 'POST', headers: { ...(auth ? { cookie } : {}), 'content-type': type }, body,
     });
-  return { upload };
+  const post = (path: string, body?: Buffer, type = 'application/json') =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { cookie, 'content-type': type }, body });
+  return { upload, post };
 }
 
 // ---------- image → PDF ----------
@@ -183,4 +189,94 @@ test('upload refusals: no session, a file that is not a PDF or JPEG, a file over
   assert.equal(big.status, 413);
   assert.deepEqual(await big.json(), { error: 'too_large' });
   assert.equal(listItems().length, 0);
+});
+
+// ---------- the private side: scanned papers, replacing and reading a document again ----------
+
+test('a scan of several photos becomes one PDF with a page each, filed on the side it was handed in on', async () => {
+  const { post } = await boot();
+  const res = await post(`/api/uploads?name=scan&space=private&pages=${JPEG.length},${JPEG.length}`, Buffer.concat([JPEG, JPEG]), 'application/octet-stream');
+  assert.equal(res.status, 201);
+  const { id } = await res.json() as { id: string };
+  const item = getItem(id)!;
+  assert.equal(item.spaceOverride, 'private');
+  assert.equal(item.space, 'private');
+  const doc = await extractPdfText(getItemPdf(id)!);
+  assert.equal(doc.pages, 2);
+  // Lengths that do not add up to the body, or a page that is not a photo, are refused.
+  assert.equal((await post(`/api/uploads?name=scan&pages=10,${JPEG.length}`, Buffer.concat([JPEG, JPEG]), 'application/octet-stream')).status, 400);
+  assert.throws(() => bodyToPdf(Buffer.concat([JPEG, Buffer.from('%PDF-1.4 nope')]), [JPEG.length, 13]), UploadError);
+  // One page is the same file as a plain photo upload.
+  assert.deepEqual(bodyToPdf(JPEG, [JPEG.length]), jpegToPdf(JPEG));
+});
+
+test('replacing a filed document: the new scan takes its place, the old one is dismissed and its cloud copy removed', async () => {
+  const removed: string[] = [];
+  const d = deps(fakeAi());
+  d.storage.remove = async (path) => { removed.push(path); return 'removed'; };
+  const { upload, post } = await boot({ getDeps: () => ({ deps: d, gmail: {} as GmailSource }) });
+  const first = await (await upload(JPEG, 'image/jpeg')).json() as { id: string };
+  setVendorStatus(getItem(first.id)!.vendorKey!, 'business');
+  getDb().prepare("UPDATE items SET state = 'dismissed' WHERE id = ?").run(first.id);
+  const pdf = Buffer.concat([jpegToPdf(JPEG), Buffer.from('\n% filed copy\n')]);
+  const filed = await (await upload(pdf, 'application/pdf', 'scan.pdf')).json() as { id: string; item: { state: string; storagePath: string } };
+  assert.equal(filed.item.state, 'done');
+  getDb().prepare("UPDATE items SET space = 'private' WHERE id = ?").run(filed.id);
+  addThingFromItem(filed.id, getSettings(), NOW);
+
+  // The very same file is no new scan.
+  const same = await post(`/api/items/${filed.id}/replace?name=again.pdf`, pdf, 'application/pdf');
+  assert.equal(same.status, 409);
+  assert.deepEqual(await same.json(), { error: 'same_file' });
+  assert.equal(getItem(filed.id)!.state, 'done');
+
+  const res = await post(`/api/items/${filed.id}/replace?name=scan&pages=${JPEG.length},${JPEG.length}`, Buffer.concat([JPEG, JPEG]), 'application/octet-stream');
+  assert.equal(res.status, 201);
+  const body = await res.json() as { id: string; storage: string; item: { state: string } };
+  assert.equal(body.storage, 'removed');
+  assert.deepEqual(removed, [filed.item.storagePath]);
+  const old = getItem(filed.id)!;
+  assert.equal(old.state, 'dismissed');
+  assert.equal(old.storagePath, null);
+  // Same vendor and document number as the old one, yet filed: the old one no longer counts as a copy.
+  assert.equal(body.item.state, 'done');
+  assert.equal(getItem(body.id)!.spaceOverride, 'private');
+  assert.equal(thingOfItem(filed.id), null);
+  assert.ok(thingOfItem(body.id));
+  // A dismissed document is not replaced again.
+  assert.equal((await post(`/api/items/${filed.id}/replace?name=x.jpg`, JPEG, 'image/jpeg')).status, 409);
+});
+
+test('reading a document again finds an insurance paper in it, and says so when no AI is set up', async () => {
+  const { upload, post } = await boot({ getDeps: () => { throw new Error('not connected'); }, getAi: () => null });
+  const { id } = await (await upload(JPEG, 'image/jpeg')).json() as { id: string };
+  getDb().prepare('UPDATE items SET text = ? WHERE id = ?')
+    .run('הראל חברה לביטוח\nפוליסה מספר 123456789\nתקופת הביטוח מ-01/03/2026 עד 28/02/2027', id);
+  const res = await post(`/api/items/${id}/reread`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ai: false, policy: 'pending', things: 'none' });
+  assert.ok(policyOfItem(id));
+});
+
+test('the insurance mail search reads matching mail not collected before, and runs its documents', async () => {
+  const fetched: string[] = [];
+  let query = '';
+  const gmail = {
+    searchMessages: async (q: string) => { query = q; return ['m-old', 'm-new']; },
+    fetchMessage: async (mid: string) => {
+      fetched.push(mid);
+      return { id: mid, threadId: 't', sender: 'policy@insurer.test', subject: 'פוליסת ביטוח רכב', receivedAt: NOW.toISOString(), pdfs: [{ name: 'policy.pdf', data: jpegToPdf(JPEG) }], html: '', text: '' };
+    },
+  } as unknown as GmailSource;
+  await ingestMessage(gmail, 'm-old', 'ongoing');
+  fetched.length = 0;
+  const r = await searchInsuranceMail(gmail, deps(fakeAi()));
+  assert.deepEqual(r, { matched: 2, added: 1, documents: 1, failed: 0 });
+  assert.deepEqual(fetched, ['m-new']);
+  assert.equal(getEmail('m-new')?.mode, 'manual');
+  assert.notEqual(listItems({ messageId: 'm-new' })[0].state, 'queued');
+  assert.match(query, /subject:\(.*פוליסה.*\) OR filename:/);
+  assert.match(query, /has:attachment .*after:2023\/06\/15/);
+  assert.ok(INSURANCE_MAIL_MAX > 0);
+  assert.match(insuranceMailQuery(new Date('2025-01-02T00:00:00Z')), /after:2025\/01\/02$/);
 });

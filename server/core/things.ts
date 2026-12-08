@@ -238,31 +238,56 @@ export async function readThingsWithAi(ai: AiProvider, settings: Settings, now: 
       GROUP BY item_id ORDER BY MIN(id)`).pluck().all() as string[]).filter((id) => !reading.has(id)).slice(0, limit);
   let read = 0;
   for (const itemId of due) {
-    if (reading.has(itemId)) continue;
-    reading.add(itemId);
-    try {
-      const item = getItem(itemId);
-      const pdf = getItemPdf(itemId);
-      const text = item?.text ?? '';
-      if (!item || (!text.trim() && !(pdf && ai.supportsPdf))) {
-        getDb().prepare(`UPDATE things SET ai_read = 'failed' WHERE item_id = ? AND ai_read IS NULL`).run(itemId);
-        continue;
-      }
-      let listed: AiThings;
-      try {
-        listed = await aiReadThings(ai, { text, pdf: pdf ?? undefined, isScan: !text.trim(), tags: listThingTags() }, { purpose: 'things', itemId });
-      } catch (e) {
-        if (e instanceof AiUnavailableError) break;
-        getDb().prepare(`UPDATE things SET ai_read = 'failed' WHERE item_id = ? AND ai_read IS NULL`).run(itemId);
-        continue;
-      }
-      applyAiThings(itemId, listed, settings, now);
-      read++;
-    } finally {
-      reading.delete(itemId);
-    }
+    const r = await readItemThings(ai, settings, now, itemId);
+    if (r === 'unavailable') break;
+    if (r === 'done') read++;
   }
   return read;
+}
+
+/**
+ * The AI splits one document into the things it bought. 'busy': another reader has it right now; 'unavailable':
+ * the AI could not be reached (tried again later); 'failed': nothing to read or nonsense back (it keeps its one thing).
+ */
+async function readItemThings(ai: AiProvider, settings: Settings, now: Date, itemId: string): Promise<'done' | 'failed' | 'unavailable' | 'busy'> {
+  if (reading.has(itemId)) return 'busy';
+  reading.add(itemId);
+  try {
+    const item = getItem(itemId);
+    const pdf = getItemPdf(itemId);
+    const text = item?.text ?? '';
+    if (!item || (!text.trim() && !(pdf && ai.supportsPdf))) {
+      getDb().prepare(`UPDATE things SET ai_read = 'failed' WHERE item_id = ? AND ai_read IS NULL`).run(itemId);
+      return 'failed';
+    }
+    let listed: AiThings;
+    try {
+      listed = await aiReadThings(ai, { text, pdf: pdf ?? undefined, isScan: !text.trim(), tags: listThingTags() }, { purpose: 'things', itemId });
+    } catch (e) {
+      if (e instanceof AiUnavailableError) return 'unavailable';
+      getDb().prepare(`UPDATE things SET ai_read = 'failed' WHERE item_id = ? AND ai_read IS NULL`).run(itemId);
+      return 'failed';
+    }
+    applyAiThings(itemId, listed, settings, now);
+    return 'done';
+  } finally {
+    reading.delete(itemId);
+  }
+}
+
+/**
+ * Reads one document's things again: the ones the owner has not saved or removed are split anew by the AI.
+ * Returns what happened ('none': the document has no things to read again).
+ */
+export async function rereadThingsOfItem(
+  itemId: string, ai: AiProvider | null, settings: Settings, now: Date,
+): Promise<'none' | 'read' | 'pending' | 'failed'> {
+  syncThings(settings, now);
+  const n = getDb().prepare('UPDATE things SET ai_read = NULL WHERE item_id = ? AND hidden = 0 AND edited_at IS NULL').run(itemId).changes;
+  if (n === 0) return 'none';
+  if (!ai) return 'pending';
+  const r = await readItemThings(ai, settings, now, itemId);
+  return r === 'done' ? 'read' : r === 'failed' ? 'failed' : 'pending';
 }
 
 /** How many documents still wait for the AI to split them. */

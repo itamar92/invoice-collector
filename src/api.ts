@@ -58,6 +58,24 @@ export interface Thing {
   /** Made from a document the AI has not split into its items yet. */
   aiPending: boolean;
 }
+/** POST /items/:id/reread: what the AI read again ('pending': later, when the AI is reachable). */
+export interface Reread {
+  ai: boolean;
+  policy: 'none' | 'kept' | 'read' | 'pending' | 'failed';
+  things: 'none' | 'read' | 'pending' | 'failed';
+}
+/** The insurance mail search: how far it got (`result` fills in as it goes), and the policies it added. */
+export interface InsuranceMail {
+  running: boolean; error: string | null; policiesAdded: number;
+  result: { matched: number; added: number; documents: number; failed: number } | null;
+}
+const uploadQuery = (name: string, pages?: number[], space?: Space) => {
+  const p = new URLSearchParams({ name: name.slice(0, 200) });
+  if (pages && pages.length > 1) p.set('pages', pages.join(','));
+  if (space) p.set('space', space);
+  return p.toString();
+};
+
 /** What a rescan of the private side found; `running`: the AI is still reading in the background. */
 export interface PrivateRescan { policiesAdded: number; thingsAdded: number; pending: number; ai: boolean; running: boolean }
 export type ThingFields = Pick<Thing, 'name' | 'maker' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes' | 'tags'>;
@@ -332,8 +350,13 @@ export const api = {
   reparse: (id: string) => send<{ outcome: ReparseOutcome; problems: Reason[]; item: Item }>('POST', `/api/items/${enc(id)}/reparse`),
   ingestFailures: () => get<IngestFailure[]>('/api/ingest-failures'),
   /** A photographed receipt (JPEG) or a PDF. Answers once it was read; `duplicate` points at the existing item. */
-  upload: (file: Blob, name: string) =>
-    send<{ id: string; duplicate: boolean; item: Item }>('POST', `/api/uploads?name=${enc(name.slice(0, 200))}`, file),
+  /** `pages`: the byte length of each photo in `file`, when it is several photos of one paper's pages. */
+  upload: (file: Blob, name: string, opts: { space?: Space; pages?: number[] } = {}) =>
+    send<{ id: string; duplicate: boolean; item: Item }>('POST', `/api/uploads?${uploadQuery(name, opts.pages, opts.space)}`, file),
+  /** A new scan or file of a document on file: it takes the old one's place. */
+  replace: (id: string, file: Blob, name: string, pages?: number[]) =>
+    send<{ id: string; item: Item; storage: 'removed' | 'not_found' | 'none' | 'failed' }>('POST', `/api/items/${enc(id)}/replace?${uploadQuery(name, pages)}`, file),
+  reread: (id: string) => send<Reread>('POST', `/api/items/${enc(id)}/reread`),
 
   vendors: () => get<Vendor[]>('/api/vendors'),
   setVendor: (key: string, patch: { status?: VendorStatus; defaultCategory?: string | null }) =>
@@ -359,6 +382,8 @@ export const api = {
   removePolicy: (id: number) => del<{ ok: true }>(`/api/policies/${id}`),
   rescanPrivate: () => send<PrivateRescan>('POST', '/api/private/rescan'),
   rescanStatus: (quiet = true) => get<{ running: boolean; pending: number }>('/api/private/rescan', quiet),
+  insuranceMail: () => send<InsuranceMail>('POST', '/api/private/insurance-mail'),
+  insuranceMailStatus: (quiet = true) => get<InsuranceMail>('/api/private/insurance-mail', quiet),
   accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),
   accountantPreview: (p: Period) => get<AccountantPreview>(`/api/accountant/preview?from=${p.from}&to=${p.to}`),
   /** 202: the folder is filled in the background; poll `accountant()` while a package is `running`. */
