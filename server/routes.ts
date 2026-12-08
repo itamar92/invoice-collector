@@ -63,7 +63,7 @@ import { telegramBotInfo } from './sources/telegram.js';
 import {
   attachToItem, createUpload, MAX_SCAN_PAGES, MAX_UPLOAD_BYTES, NotAttachableError, NotReplaceableError, replaceItem, runUpload, UploadError,
 } from './sources/upload.js';
-import { searchInsuranceMail, type InsuranceMailResult } from './core/insuranceMail.js';
+import { insuranceLeftovers, moveInsuranceLeftovers, searchInsuranceMail, type InsuranceMailResult } from './core/insuranceMail.js';
 
 export { sanitizeError };
 
@@ -1083,6 +1083,18 @@ export function apiRouter(ctx: ApiContext): express.Router {
       insuranceMailJobs.set(key, job);
     }
     res.status(202).json({ running: insuranceMailJobs.has(key), ...insuranceMailLast.get(key)! });
+  }));
+
+  // Insurance papers an earlier search left on the business side, and moving them to the private side.
+  r.get('/private/insurance-leftovers', wrap((_req, res) => { res.json({ items: insuranceLeftovers() }); }));
+  r.post('/private/insurance-leftovers/move', wrap(async (req, res) => {
+    if (!getSettings().privateSpace) throw new HttpError(409, 'private_space_off');
+    const { ids } = parse(z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(1000) }).strict(), req.body);
+    let deps: Deps | null = null;
+    try { deps = ctx.getDeps().deps; } catch { /* not connected: filed ones fail and stay */ }
+    const r = await moveInsuranceLeftovers(ids, deps);
+    syncPolicies(getSettings(), clock());
+    res.json(r);
   }));
 
   // ---------- accountant packages ----------

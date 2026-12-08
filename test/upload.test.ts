@@ -9,7 +9,7 @@ import { createApp } from '../server/app.js';
 import type { ApiContext } from '../server/routes.js';
 import { resetLoginLimiter } from '../server/auth.js';
 import { ImageError, jpegInfo, jpegToPdf } from '../server/core/imagePdf.js';
-import { getEmail, getItem, getItemPdf, listItems } from '../server/core/items.js';
+import { createEmail, createItem, getEmail, getItem, getItemPdf, listItems, setItemKind, setItemSpace, transition } from '../server/core/items.js';
 import { extractPdfText } from '../server/core/pdfText.js';
 import { recipeHistory, setVendorStatus } from '../server/core/recipeStore.js';
 import type { Deps, ExtractedFields } from '../server/core/types.js';
@@ -20,7 +20,7 @@ import { markHandledIfComplete } from '../server/sources/gmail.js';
 import { UploadError, bodyToPdf, createUpload, toPdf } from '../server/sources/upload.js';
 import { addThingFromItem, thingOfItem } from '../server/core/things.js';
 import { policyOfItem } from '../server/core/policies.js';
-import { INSURANCE_MAIL_MAX, insuranceMailQuery, searchInsuranceMail } from '../server/core/insuranceMail.js';
+import { INSURANCE_MAIL_MAX, insuranceLeftovers, insuranceMailQuery, moveInsuranceLeftovers, searchInsuranceMail } from '../server/core/insuranceMail.js';
 import { ingestMessage } from '../server/sources/gmail.js';
 
 process.env.SECRET_KEY = 'test-key-for-unit-tests-only-0123456789';
@@ -308,4 +308,27 @@ test('the insurance mail search keeps only insurance papers, on the private side
   });
   assert.equal(listItems({ space: 'business' }).length, 0);
   assert.equal(calls.length, 0, 'no invoice reading spent on them');
+});
+
+test('insurance papers an earlier search left on the business side are found and moved to the private side', async () => {
+  const doc = (mid: string, subject: string, mode: 'manual' | 'ongoing', name = 'doc.pdf') => {
+    if (!getEmail(mid)) createEmail({ messageId: mid, threadId: 't', sender: 'x@insurer.test', subject, receivedAt: NOW.toISOString(), mode });
+    const { id } = createItem(mid, name, Buffer.from(`%PDF-x ${mid} ${name}`));
+    transition(id, 'done');
+    return id;
+  };
+  const policyMail = doc('m1', 'פוליסת ביטוח רכב', 'manual');
+  const byFile = doc('m2', 'מסמכים', 'manual', 'insurance-policy.pdf');
+  const paper = doc('m3', 'Your bill', 'ongoing');
+  setItemKind(paper, 'insurance');
+  const otherManual = doc('m4', 'Your order', 'manual'); // a missed invoice brought in by hand: business
+  const ongoing = doc('m5', 'חידוש ביטוח', 'ongoing'); // the ongoing collection's: business
+  const alreadyPrivate = doc('m6', 'פוליסת ביטוח דירה', 'manual');
+  setItemSpace(alreadyPrivate, 'private');
+  assert.deepEqual(insuranceLeftovers().map((l) => l.id).sort(), [policyMail, byFile, paper].sort());
+
+  const r = await moveInsuranceLeftovers([policyMail, byFile, paper, otherManual], null);
+  assert.deepEqual(r, { moved: 3, filesMoved: 0, sentBefore: 0, failed: 0 });
+  assert.deepEqual(insuranceLeftovers(), []);
+  assert.deepEqual([policyMail, byFile, paper, otherManual, ongoing].map((id) => getItem(id)!.space), ['private', 'private', 'private', 'business', 'business']);
 });

@@ -77,6 +77,8 @@ const uploadQuery = (name: string, pages?: number[], space?: Space) => {
 };
 
 /** What a rescan of the private side found; `running`: the AI is still reading in the background. */
+/** An insurance paper an earlier mail search left on the business side. */
+export interface InsuranceLeftover { id: string; name: string; subject: string | null; date: string | null; state: string; filed: boolean; sent: boolean }
 export interface PrivateRescan { policiesAdded: number; thingsAdded: number; pending: number; ai: boolean; running: boolean }
 export type ThingFields = Pick<Thing, 'name' | 'maker' | 'model' | 'store' | 'purchasedAt' | 'price' | 'currency' | 'warrantyUntil' | 'notes' | 'tags'>;
 export type PolicySubject = 'car' | 'home' | 'health' | 'life' | 'travel' | 'business' | 'other';
@@ -385,6 +387,8 @@ export const api = {
   removePolicies: (ids: number[]) => send<{ removed: number }>('POST', '/api/policies/remove', { ids }),
   rescanPrivate: () => send<PrivateRescan>('POST', '/api/private/rescan'),
   rescanStatus: (quiet = true) => get<{ running: boolean; pending: number }>('/api/private/rescan', quiet),
+  insuranceLeftovers: () => get<{ items: InsuranceLeftover[] }>('/api/private/insurance-leftovers', true),
+  moveInsuranceLeftovers: (ids: string[]) => send<{ moved: number; filesMoved: number; sentBefore: number; failed: number }>('POST', '/api/private/insurance-leftovers/move', { ids }),
   insuranceMail: () => send<InsuranceMail>('POST', '/api/private/insurance-mail'),
   insuranceMailStatus: (quiet = true) => get<InsuranceMail>('/api/private/insurance-mail', quiet),
   accountant: (quiet = false) => get<{ presets: AccountantPreset[]; packages: AccountantPackage[] }>('/api/accountant', quiet),

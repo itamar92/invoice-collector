@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
-import type { InsuranceMail, Policy, PolicyFields, PolicySubject } from '../api.js';
+import type { InsuranceLeftover, InsuranceMail, Policy, PolicyFields, PolicySubject } from '../api.js';
 import { Button, ErrorText, Field, fmtDate, fmtMoney, Icon, inputCls, Loading, PageTitle, useAction, useApp, useLoad } from '../components/ui.js';
 import type { IconName } from '../components/ui.js';
 import { t } from '../i18n/he.js';
@@ -148,6 +148,7 @@ export default function Insurance() {
       {mail.message && <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{mail.message}</p>}
       <ErrorText>{mail.error}</ErrorText>
       <ErrorText>{list.error}</ErrorText>
+      <Leftovers onMoved={list.reload} />
       {filters.length > 2 && (
         <div role="group" aria-label={t('ins.filter')} className="flex flex-wrap gap-1.5">
           {filters.map((f) => (
@@ -211,6 +212,51 @@ export default function Insurance() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Insurance papers an earlier mail search put on the business side: listed, each can be left out, moved together. */
+function Leftovers({ onMoved }: { onMoved: () => Promise<unknown> | void }) {
+  const left = useLoad(() => api.insuranceLeftovers());
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const [done, setDone] = useState<string | null>(null);
+  const act = useAction();
+  const items: InsuranceLeftover[] = left.data?.items ?? [];
+  const chosen = items.filter((i) => !skip.has(i.id));
+  const move = () => act.run(async () => {
+    const r = await api.moveInsuranceLeftovers(chosen.map((i) => i.id));
+    setDone([t('ins.left.done', { n: r.moved }), r.sentBefore ? t('ins.left.sentNote', { n: r.sentBefore }) : '', r.failed ? t('ins.left.failed', { n: r.failed }) : ''].filter(Boolean).join(' '));
+    setSkip(new Set());
+    await Promise.all([left.reload(), onMoved()]);
+  }, 'move');
+  if (items.length === 0) return done ? <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{done}</p> : null;
+  return (
+    <section className="panel space-y-3 border border-warn-tint">
+      <h2 className="display text-lg">{t('ins.left.title', { n: items.length })}</h2>
+      <p className="text-sm text-muted">{t('ins.left.body')}</p>
+      {done && <p role="status" className="rounded-xl bg-accent-tint px-3 py-2 text-sm text-accent-deep">{done}</p>}
+      <details className="rounded-xl bg-ground px-3 py-1" open={items.length <= 8 || undefined}>
+        <summary className="flex min-h-9 cursor-pointer items-center text-sm font-medium">{t('ins.left.list', { n: items.length })}</summary>
+        <ul className="divide-y divide-line pb-1">
+          {items.map((i) => (
+            <li key={i.id} className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="size-5 shrink-0" checked={!skip.has(i.id)} aria-label={i.name}
+                onChange={() => setSkip((was) => { const n = new Set(was); if (n.has(i.id)) n.delete(i.id); else n.add(i.id); return n; })} />
+              <Link to={`/items/${encodeURIComponent(i.id)}`} className="min-w-0 flex-1 truncate hover:underline">
+                <bdi className="font-medium">{i.name}</bdi>{i.subject && <span className="text-muted"> · <bdi>{i.subject}</bdi></span>}
+              </Link>
+              {i.sent && <span className="shrink-0 rounded-md bg-warn-tint px-1.5 py-0.5 text-xs text-warn-deep">{t('ins.left.sent')}</span>}
+              {i.filed && !i.sent && <span className="shrink-0 rounded-md bg-ground-deep px-1.5 py-0.5 text-xs">{t('ins.left.filed')}</span>}
+              {i.date && <span className="num shrink-0 text-xs text-muted">{fmtDate(i.date)}</span>}
+            </li>
+          ))}
+        </ul>
+      </details>
+      <Button loading={act.is('move')} disabled={chosen.length === 0 || act.busy} onClick={() => void move()}>
+        <Icon name="home" className="size-4" />{t('ins.left.move', { n: chosen.length })}
+      </Button>
+      <ErrorText>{act.error ?? left.error}</ErrorText>
+    </section>
   );
 }
 

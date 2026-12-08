@@ -1,7 +1,9 @@
 import { gmailDate, ingestMessage } from '../sources/gmail.js';
 import type { GmailSource } from '../sources/gmail.js';
 import { recordIngestFailure } from './ingestFailures.js';
-import { getEmail, getItemPdf, listItems, setItemKind, setItemSpace, setItemText, transitionIf } from './items.js';
+import { getDb } from '../db.js';
+import { getEmail, getItemPdf, listItems, setItemKind, setItemSpace, setItemText, SPACE_SQL, transitionIf, UPLOAD_PREFIX } from './items.js';
+import { changeItemSpace } from './pipeline.js';
 import { mentionsInsurance } from './notInvoice.js';
 import { extractPdfText } from './pdfText.js';
 import { readPolicyText } from './policies.js';
@@ -99,4 +101,55 @@ async function keepIfInsurance(id: string, deps: Deps): Promise<boolean> {
   setItemText(id, doc.text);
   setItemKind(id, 'insurance');
   return transitionIf(id, 'queued', 'ignored', undefined, 'not_invoice:insurance; insurance_mail');
+}
+
+// ---------- insurance papers an earlier search left on the business side ----------
+/**
+ * Before the search kept to the private side, what it read went the ordinary way, so insurance papers and insurers'
+ * receipts could end up as business documents. A leftover: a business document that is an insurance paper, or that
+ * came from mail read by hand (not the ongoing collection, not an upload) whose subject or file name is insurance's.
+ */
+export interface InsuranceLeftover {
+  id: string; name: string; subject: string | null; date: string | null; state: string;
+  /** Filed in the business folder (the file moves with it). */
+  filed: boolean;
+  /** Already sent to accounting: moving does not take it back there. */
+  sent: boolean;
+}
+const LOWER_TERMS = [...SUBJECT_TERMS, ...FILE_TERMS].map((x) => x.toLowerCase());
+const namesInsurance = (s: string | null) => !!s && LOWER_TERMS.some((x) => s.toLowerCase().includes(x));
+
+export function insuranceLeftovers(): InsuranceLeftover[] {
+  const rows = getDb().prepare(
+    `SELECT items.id, items.attachment_name, items.state, items.kind, items.storage_path, items.accounting_ref,
+       json_extract(items.fields_json, '$.vendorName') AS vendor, e.subject, e.mode, e.received_at, items.created_at
+     FROM items LEFT JOIN emails e ON e.message_id = items.message_id
+     WHERE ${SPACE_SQL} = 'business' AND items.state != 'dismissed'
+       AND (items.kind = 'insurance' OR (e.mode = 'manual' AND items.message_id NOT LIKE ?))
+     ORDER BY COALESCE(e.received_at, items.created_at) DESC`).all(`${UPLOAD_PREFIX}%`) as Record<string, string | null>[];
+  return rows
+    .filter((r) => r.kind === 'insurance' || namesInsurance(r.subject) || namesInsurance(r.attachment_name))
+    .map((r) => ({
+      id: r.id!, name: r.vendor || r.attachment_name || r.subject || r.id!, subject: r.subject, date: r.received_at ?? r.created_at,
+      state: r.state!, filed: !!r.storage_path, sent: !!r.accounting_ref,
+    }));
+}
+
+export interface LeftoverMove { moved: number; filesMoved: number; sentBefore: number; failed: number }
+/** Moves the given leftovers (only those still leftovers) to the private side, their filed copies with them. */
+export async function moveInsuranceLeftovers(ids: string[], deps: Deps | null): Promise<LeftoverMove> {
+  const open = new Set(insuranceLeftovers().map((l) => l.id));
+  const r: LeftoverMove = { moved: 0, filesMoved: 0, sentBefore: 0, failed: 0 };
+  for (const id of ids) {
+    if (!open.has(id)) continue;
+    try {
+      const got = await changeItemSpace(id, 'private', deps);
+      r.moved++;
+      if (got.moved) r.filesMoved++;
+      if (got.sentBefore) r.sentBefore++;
+    } catch {
+      r.failed++;
+    }
+  }
+  return r;
 }
