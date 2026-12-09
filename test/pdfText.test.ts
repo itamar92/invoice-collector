@@ -3,14 +3,19 @@ import assert from 'node:assert/strict';
 import { extractPdfText, PdfError } from '../server/core/pdfText.js';
 
 /** Minimal one-page PDF with correct xref offsets. `content` is the page content stream. */
-function buildPdf(content: string): Buffer {
+function buildPdf(content: string, image?: { w: number; h: number }): Buffer {
   const objs = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >>${image ? ' /XObject << /Im1 6 0 R >>' : ''} >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ];
+  if (image) {
+    // A blank 1-bit grey picture of w x h pixels.
+    const data = '\0'.repeat(Math.ceil(image.w / 8) * image.h);
+    objs.push(`<< /Type /XObject /Subtype /Image /Width ${image.w} /Height ${image.h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Length ${data.length} >>\nstream\n${data}\nendstream`);
+  }
   let out = '%PDF-1.4\n';
   const offsets: number[] = [];
   objs.forEach((o, i) => {
@@ -38,6 +43,19 @@ test('extractPdfText flags a page without text as a scan', async () => {
   assert.equal(r.pages, 1);
   assert.equal(r.isScan, true);
   assert.equal(r.text.trim(), '');
+});
+
+const FOOTER = 'Computerized document, digitally signed under section 18b of the bookkeeping rules. Page 1 of 1 www.example.com';
+
+test('extractPdfText flags a large picture under a short text footer as a scan', async () => {
+  const r = await extractPdfText(buildPdf(`q 300 0 0 200 0 0 cm /Im1 Do Q BT /F1 6 Tf 10 10 Td (${FOOTER}) Tj ET`, { w: 800, h: 1100 }));
+  assert.equal(r.isScan, true);
+  assert.match(r.text, /Computerized document/);
+});
+
+test('extractPdfText does not take a text page with a small logo for a scan', async () => {
+  const r = await extractPdfText(buildPdf(`q 40 0 0 20 0 180 cm /Im1 Do Q BT /F1 6 Tf 10 10 Td (${FOOTER}) Tj ET`, { w: 120, h: 40 }));
+  assert.equal(r.isScan, false);
 });
 
 test('extractPdfText throws PdfError unreadable_pdf on garbage', async () => {

@@ -162,6 +162,10 @@ const ICONS = {
   box: <><path d="M3.5 6.5 10 3.5l6.5 3v7L10 16.5l-6.5-3z" /><path d="M3.5 6.5 10 9.5l6.5-3M10 9.5v7" /></>,
   search: <><circle cx="9" cy="9" r="5" /><path d="m13 13 3.5 3.5" /></>,
   shield: <><path d="M10 3.5 15.5 5.5v4c0 3.5-2.4 6-5.5 7-3.1-1-5.5-3.500-5.5-7v-4z" /><path d="m7.800 10 1.600 1.600 2.800-3" /></>,
+  rotate: <><path d="M4.5 9a5.5 5.5 0 1 1 1.6 4.4" /><path d="M4.2 4.8v4.4h4.4" /></>,
+  crop: <><path d="M6 3v11h11" /><path d="M3 6h11v11" /></>,
+  expand: <><path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" /></>,
+  magic: <><path d="m4 16 8.5-8.5M11 5l1 1M14.5 3.5v2M13.5 4.5h2M15.5 9.5v1.5M14.75 10.25h1.5M7.5 3.5v1.5M6.75 4.25h1.5" /></>,
   addHome: <><rect x="3.5" y="3.5" width="13" height="13" rx="3" /><path d="M10 7v6M7 10h6" /></>,
 } as const;
 export type IconName = keyof typeof ICONS;
