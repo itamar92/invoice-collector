@@ -114,8 +114,26 @@ test('suggestFilter: a few subject words, then only the senders they miss; noise
   assert.deepEqual(s.senders.map((x) => x.sender).sort(), ['iec.co.il', 'partner.net.il']);
   assert.equal(s.invoices, 7);
   assert.equal(s.noise, 1);
-  assert.match(s.query, /^\{subject:\(.+\) from:\(.+\)\} -subject:/);
+  assert.match(s.query, /^\{subject:\(.+\) from:\(.+\)\} -from:\(morning\.co OR greeninvoice\.co\.il\)$/);
   assert.ok(s.query.includes('"חשבונית מס"'));
+  // No exclusion words while no caught mail carries one.
+  assert.ok(!s.query.includes('-subject:'));
+});
+
+test('suggestFilter: tax-document words only, and excludes only the non-expense words caught mail carries', () => {
+  email('a@one.co.il', 'חשבונית 1');
+  email('b@two.co.il', 'חשבונית 2');
+  email('c@three.co.il', 'קבלה 1');
+  email('d@four.co.il', 'קבלה 2');
+  email('d@four.co.il', 'קבלה 3');
+  email('ins@insurer.co.il', 'קבלה על פוליסת ביטוח', { state: 'ignored' });
+  email('e@five.co.il', 'חשבון עסקה 7', { state: 'ignored' });
+  const s = suggestFilter();
+  assert.deepEqual(s.subjects.map((x) => x.term), ['קבלה']); // never the bare חשבונית
+  assert.ok(s.query.includes('-subject:פוליסת'));
+  assert.ok(!s.query.includes('עסקה'));
+  assert.ok(!s.query.includes('הצעת'));
+  assert.equal(s.noise, 0);
 });
 
 test('suggestOwnTaxIds: a 9-digit id on documents of 3+ vendors that is no vendor\'s own', () => {
