@@ -1,4 +1,5 @@
 import type { DocType, ItemState, Reason } from '../../server/core/types.js';
+import { LANDING } from './landing.js';
 
 /** Every Reason the server can record, in Hebrew. `satisfies` makes a new Reason a type error until it is added. */
 const REASONS = {
@@ -1258,6 +1259,7 @@ export const he = {
   'cat.private': 'פרטית',
   'cat.privateHint': 'קטגוריה פרטית מוצעת רק למסמכים פרטיים, ולא נשלחת ל-Morning.',
   'vendorStatus.personalHintSplit': 'יתויק עם המסמכים הפרטיים ב-{cloud}, לא יישלח ל-Morning',
+  ...LANDING,
   'auto.hint': 'חשבונית מספק חדש תתויק ותישלח ל-Morning בלי לחכות לאישור. ספק פרטי או לא רלוונטי אפשר לשנות בכל רגע בדף הספקים. מסמכי הייבוא הראשון תמיד מחכים לאישור.',
 } as const;
 
