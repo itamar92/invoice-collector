@@ -72,3 +72,14 @@ SECRET_KEY=any-demo-key APP_PASSWORD=demo PORT=3180 npm run demo   # build, seed
 Log in as `admin` with the `APP_PASSWORD` you set. `scripts/seed-demo.ts` recreates `./data-demo/app.db` (it refuses any folder
 whose name lacks "demo") with invented vendors, items in every state, a missed-by-label row and an ingest failure.
 The Gmail/Dropbox tokens it stores are fake, so filing fails with a storage error; that is expected.
+
+### Landing page and public demo
+
+Signed-out visitors get a landing page at `/` (also at `/welcome` for anyone; `src/landing/`), with the login at `/login`.
+`/demo` is the real app with no login and no server: `src/demo/mock.ts` answers every API call in the browser from
+`src/demo/snapshot.json`, and decisions made there live only until the page is reloaded. To refresh the snapshot after
+changing the seed or the API, run the demo server (above) and then:
+
+```sh
+DEMO_URL=http://localhost:3180 DEMO_PASSWORD=demo npm run snapshot:demo
+```

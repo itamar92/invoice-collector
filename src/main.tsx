@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import './index.css';
@@ -25,6 +25,25 @@ import Missed from './pages/Missed.js';
 import Settings, { SettingsGroup } from './pages/Settings.js';
 import Setup from './pages/Setup.js';
 import Vendors from './pages/Vendors.js';
+
+const Landing = lazy(() => import('./landing/Landing.js'));
+/** The public demo lives under /demo: the same app on in-browser demo data (src/demo/mock.ts), no login. */
+const DEMO = window.location.pathname === '/demo' || window.location.pathname.startsWith('/demo/');
+const landing = <Suspense fallback={<Loading />}><Landing /></Suspense>;
+
+/** Says it is a demo, and the way back. Not shown when the demo is framed inside the landing page. */
+function DemoBar() {
+  if (window.self !== window.top) return null;
+  return (
+    <div className="relative z-[70] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-ink px-4 py-2 text-center text-sm text-white">
+      <span className="inline-flex items-center gap-2"><span className="size-2 animate-pulse rounded-full bg-warn" />{t('demo.bar')}</span>
+      <span className="flex gap-3 font-semibold">
+        <a href="/" className="underline underline-offset-4 hover:text-accent-tint">{t('demo.home')}</a>
+        <a href="/demo" className="underline underline-offset-4 hover:text-accent-tint">{t('demo.reset')}</a>
+      </span>
+    </div>
+  );
+}
 
 /** Until setup is complete every page leads to /setup (keeping ?connected=… from an OAuth callback). */
 function ToSetup() {
@@ -75,6 +94,7 @@ function App() {
     return (
       <Routes>
         <Route path="/invite/:token" element={<Invite onLoggedIn={() => void boot()} />} />
+        <Route index element={landing} />
         <Route path="*" element={<Login onLoggedIn={() => void boot()} />} />
       </Routes>
     );
@@ -122,15 +142,22 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => { /* no push on this browser */ }); });
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <BrowserRouter>
-      <Routes>
-        {/* Public, signed in or not (Google's OAuth review links to both): no session check, no app shell. */}
-        <Route path="/privacy" element={<Legal doc="privacy" />} />
-        <Route path="/terms" element={<Legal doc="terms" />} />
-        <Route path="*" element={<App />} />
-      </Routes>
-    </BrowserRouter>
-  </StrictMode>,
-);
+async function start() {
+  if (DEMO) (await import('./demo/mock.js')).installDemo();
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <BrowserRouter basename={DEMO ? '/demo' : undefined}>
+        {DEMO && <DemoBar />}
+        <Routes>
+          {/* Public, signed in or not (Google's OAuth review links to both): no session check, no app shell. */}
+          <Route path="/privacy" element={<Legal doc="privacy" />} />
+          <Route path="/terms" element={<Legal doc="terms" />} />
+          {/* The front page, signed in or not (signed-out visitors also get it at /). */}
+          <Route path="/welcome" element={landing} />
+          <Route path="*" element={<App />} />
+        </Routes>
+      </BrowserRouter>
+    </StrictMode>,
+  );
+}
+void start();

@@ -226,6 +226,16 @@ export function onRequestsInFlight(fn: (n: number) => void): () => void {
 }
 
 let onUnauthorized: () => void = () => {};
+
+/** The public demo (src/demo/mock.ts): answers every call in the browser instead of the server. */
+export interface DemoMode {
+  request: (method: string, path: string, body?: unknown) => Promise<unknown>;
+  pdfUrl: (id: string) => string;
+  missedUrl: (id: string) => string;
+}
+let demo: DemoMode | null = null;
+export function setDemoMode(d: DemoMode): void { demo = d; }
+export const isDemo = () => demo !== null;
 export function setUnauthorizedHandler(fn: () => void): void { onUnauthorized = fn; }
 
 /** `quiet`: a background poll, which does not show the loading bar. */
@@ -236,6 +246,7 @@ async function request<T>(method: string, path: string, body?: unknown, quiet = 
 }
 
 async function send0<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (demo) return demo.request(method, path, body) as Promise<T>;
   let res: Response;
   try {
     res = await fetch(path, {
@@ -310,7 +321,7 @@ export const api = {
     return get<{ items: Item[]; limit: number; offset: number }>(`/api/items?${p}`);
   },
   item: (id: string) => get<ItemDetail>(`/api/items/${enc(id)}`),
-  pdfUrl: (id: string) => `/api/items/${enc(id)}/pdf`,
+  pdfUrl: (id: string) => (demo ? demo.pdfUrl(id) : `/api/items/${enc(id)}/pdf`),
   saveFields: (id: string, patch: Partial<ExtractedFields>) =>
     send<{ item: Item; valid: boolean; problems: Reason[] }>('PUT', `/api/items/${enc(id)}/fields`, patch),
   /** Moves the document to the business or the private side (a filed one moves folder too). */
@@ -412,8 +423,8 @@ export const api = {
   queueMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/queue`),
   hideAllMissed: () => send<{ hidden: number }>('POST', '/api/missed/hide-all'),
   missedPreview: (id: string) => get<MissedPreview>(`/api/missed/${enc(id)}/preview`),
-  missedBodyUrl: (id: string, images = false) => `/api/missed/${enc(id)}/body${images ? '?images=1' : ''}`,
-  missedAttachmentUrl: (id: string, n: number) => `/api/missed/${enc(id)}/attachments/${n}`,
+  missedBodyUrl: (id: string, images = false) => (demo ? demo.missedUrl(id) : `/api/missed/${enc(id)}/body${images ? '?images=1' : ''}`),
+  missedAttachmentUrl: (id: string, n: number) => (demo ? demo.missedUrl(id) : `/api/missed/${enc(id)}/attachments/${n}`),
   hideMissed: (id: string) => send<{ ok: true }>('POST', `/api/missed/${enc(id)}/hide`),
 
   settings: () => get<SettingsResponse>('/api/settings'),
@@ -444,6 +455,7 @@ export const api = {
  * lets us show a Hebrew error (e.g. missing env) instead of navigating to a raw JSON page.
  */
 export async function startOAuth(url: string): Promise<void> {
+  if (demo) throw new ApiError(400, 'demo_readonly');
   let res: Response;
   try { res = await fetch(url, { credentials: 'same-origin', redirect: 'manual' }); } catch { throw new ApiError(0, 'network'); }
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) { window.location.href = url; return; }
