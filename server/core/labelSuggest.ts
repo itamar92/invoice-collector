@@ -1,11 +1,14 @@
 import { getDb } from '../db.js';
-import { NOT_INVOICE_QUERY } from '../sources/gmail.js';
+import { INVOICE_TERMS, NOT_INVOICE_SUBJECTS, OWN_DOCUMENT_SENDERS } from '../sources/gmail.js';
 import { UPLOAD_PREFIX } from './items.js';
 import { FREE_MAIL_DOMAINS } from './recipeStore.js';
 
 /**
- * A Gmail filter suggested from what the app already read: a few subject words that cover most real invoices,
- * then the sender domains of the invoices those words miss. One short rule instead of a line per vendor address.
+ * A Gmail filter suggested from what the app already read, by the same rules as the scan without a label: a few
+ * subject words that name a tax document (חשבונית מס, קבלה, receipt…; never the bare חשבונית or תשלום) and cover
+ * most real invoices, then the sender domains of the invoices those words miss. One short rule instead of a line per
+ * vendor address. A word that marks no expense (חשבון עסקה, פוליסה, הצעת מחיר…) is excluded only when mail the rule
+ * catches carries it, so the rule stays short; the owner's own copies from Morning are always left out.
  */
 export interface FilterSuggestion {
   /** Paste into Gmail's "Has the words" (or search box, then "Create filter"). Empty when nothing was read yet. */
@@ -18,10 +21,8 @@ export interface FilterSuggestion {
   noise: number;
 }
 
-/** Subject words worth trying, most specific first. Hebrew and English, as Israeli vendors write them. */
-const SUBJECT_TERMS = [
-  'חשבונית מס', 'חשבונית', 'קבלה', 'חשבון', 'אישור תשלום', 'תשלום', 'invoice', 'receipt', 'bill', 'payment',
-];
+/** Subject words worth trying: the ones that name a tax document, as the scan without a label uses them. */
+const SUBJECT_TERMS = INVOICE_TERMS;
 /** A word is used only if it covers at least this many invoices not yet covered... */
 const MIN_NEW = 2;
 /** ...and at least this share of the emails it catches are real invoices. */
@@ -43,7 +44,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Whole words, as Gmail's subject: matches them (it does not find חשבונית inside החשבונית). */
 const has = (subject: string, term: string) =>
   new RegExp(`(?<![\\p{L}\\p{N}])${esc(term)}(?![\\p{L}\\p{N}])`, 'iu').test(subject);
-const term = (s: string) => (s.includes(' ') ? `"${s}"` : s);
+const term = (s: string) => (/[\s"-]/.test(s) ? `"${s.replace(/"/g, '')}"` : s);
 
 export function suggestFilter(): FilterSuggestion {
   const rows = getDb().prepare(
@@ -88,9 +89,17 @@ export function suggestFilter(): FilterSuggestion {
   const ors: string[] = [];
   if (kept.length) ors.push(`subject:(${kept.map((s) => term(s.term)).join(' OR ')})`);
   if (senders.length) ors.push(`from:(${senders.map((s) => s.sender).join(' OR ')})`);
-  const query = `${ors.length > 1 ? `{${ors.join(' ')}}` : ors[0]} ${NOT_INVOICE_QUERY}`;
-
   const keys = new Set(senders.map((s) => s.sender));
-  const noise = bad.filter((r) => kept.some((s) => has(r.subject ?? '', s.term)) || (r.sender && keys.has(senderKey(r.sender)))).length;
+  const caught = (r: { sender: string | null; subject: string | null }) =>
+    kept.some((s) => has(r.subject ?? '', s.term)) || (!!r.sender && keys.has(senderKey(r.sender)));
+  // Only the words that mark no expense and do turn up in mail the rule would catch.
+  const excluded = NOT_INVOICE_SUBJECTS.filter((w) => rows.some((r) => caught(r) && has(r.subject ?? '', w)));
+  const query = [
+    ors.length > 1 ? `{${ors.join(' ')}}` : ors[0],
+    ...excluded.map((w) => `-subject:${term(w)}`),
+    `-from:(${OWN_DOCUMENT_SENDERS.join(' OR ')})`,
+  ].join(' ');
+
+  const noise = bad.filter((r) => caught(r) && !excluded.some((w) => has(r.subject ?? '', w))).length;
   return { query, subjects: kept, senders, invoices: good.length, noise };
 }
