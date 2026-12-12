@@ -151,7 +151,7 @@ function readAgainWith(id: string, recipe: Recipe, settings: Settings, now: Date
     : item.fields?.category && names.has(item.fields.category) ? item.fields.category
       : vendor?.defaultCategory && names.has(vendor.defaultCategory) ? vendor.defaultCategory : null;
   const fields: ExtractedFields = { ...read, category };
-  const check = validateFields(fields, settings, today);
+  const check = validateFields(fields, settings, today, knownSpace(item, vendor?.status));
   if (!check.ok) return { outcome: 'invalid', problems: check.problems };
   const { vatConfirmed: _v, ...before } = item.fields ?? ({} as ExtractedFields);
   void _v;
@@ -166,7 +166,7 @@ function readAgainWith(id: string, recipe: Recipe, settings: Settings, now: Date
   if (item.state !== 'needs_attention' || !category) return { outcome: 'updated', problems: [] };
   const email = getEmail(item.messageId);
   if (vendor?.status === 'ignored') moveTo(id, 'ignored', undefined, 'vendor_ignored');
-  else if (!vendor || vendor.status === 'unreviewed') moveTo(id, 'awaiting_vendor', 'new_vendor', 'recipe_reapplied');
+  else if (!vendor || waitsForVendor(item, vendor.status)) moveTo(id, 'awaiting_vendor', 'new_vendor', 'recipe_reapplied');
   else moveTo(id, email?.mode === 'backfill' ? 'awaiting_backfill_approval' : 'ready', undefined, 'recipe_reapplied');
   return { outcome: 'updated', problems: [] };
 }
@@ -242,7 +242,7 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
         if (currentState(item.id) === 'dismissed') return;
         return moveTo(item.id, 'ignored', undefined, 'not_invoice:zero_total');
       }
-      const v = validateFields(f, settings, today);
+      const v = validateFields(f, settings, today, knownSpace(item, getVendor(vendorKey)?.status));
       if (v.ok) fields = f;
       else {
         recipeFailed = true;
@@ -319,7 +319,7 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
 
   if (vendor?.status === 'ignored') return moveTo(item.id, 'ignored', undefined, 'vendor_ignored');
 
-  const v = validateFields(fields, settings, today);
+  const v = validateFields(fields, settings, today, knownSpace(item, vendor?.status));
   if (!v.ok) return moveTo(item.id, 'needs_attention', v.problems[0], v.problems.join(','));
 
   // A vendor that sends a tax invoice and later a receipt for it: the invoice is the expense, the receipt is
@@ -337,7 +337,9 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
 
   if (!category) return moveTo(item.id, 'needs_attention', 'unknown_category', fields.category ?? undefined);
   if (!vendor) return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
-  if (vendor.status === 'unreviewed') {
+  // Handed in on the private side: its side is decided, so it is filed there without asking about the supplier
+  // (and the supplier is not approved as a business one because of it).
+  if (vendor.status === 'unreviewed' && waitsForVendor(item, vendor.status)) {
     // A private category says the supplier is probably a private one: that is the owner's call, never automatic.
     if (!canAutoApprove(item.messageId, settings) || isPrivateCategory(category, settings)) {
       return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
@@ -354,6 +356,41 @@ async function analyze(item: Item, deps: Deps): Promise<void> {
  */
 function knownSpace(item: Pick<Item, 'spaceOverride'>, status: VendorStatus | null | undefined): Space | null {
   return item.spaceOverride ?? (status === 'personal' ? 'private' : status === 'business' ? 'business' : null);
+}
+
+/**
+ * A document waits for the owner's decision on its supplier only while that decision is what tells its side:
+ * one the owner handed in on the private side (or moved there) is filed there whatever the supplier is.
+ */
+export function waitsForVendor(item: Pick<Item, 'spaceOverride'>, status: VendorStatus | null | undefined): boolean {
+  return status === 'unreviewed' && item.spaceOverride !== 'private';
+}
+
+/**
+ * Documents handed in on the private side that an earlier version left waiting: for a decision on their supplier,
+ * or as too old for the tax year. They move on to filing. Returns their ids.
+ */
+export async function releasePrivateWaiting(deps: Deps): Promise<string[]> {
+  const today = localDate(deps);
+  const ids = getDb().prepare(
+    `SELECT id FROM items WHERE space = 'private' AND storage_path IS NULL
+       AND (state = 'awaiting_vendor' OR (state = 'needs_attention' AND reason = 'too_old'))
+     ORDER BY created_at, rowid`).pluck().all() as string[];
+  const released: string[] = [];
+  for (const id of ids) {
+    const item = getItem(id);
+    if (!item?.fields || !item.vendorKey) continue;
+    const vendor = getVendor(item.vendorKey);
+    if (!vendor || vendor.status === 'ignored' || waitsForVendor(item, vendor.status)) continue;
+    const category = item.fields.category;
+    if (!category || !categoriesFor(deps.settings, 'private').some((c) => c.name === category)) continue;
+    if (!validateFields(item.fields, deps.settings, today, 'private').ok) continue;
+    noteItem(id, 'private_released');
+    afterVendorStep(id);
+    await processItem(id, deps);
+    released.push(id);
+  }
+  return released;
 }
 
 function isPrivateCategory(name: string | null | undefined, settings: Settings): boolean {
@@ -391,7 +428,7 @@ async function store(item: Item, deps: Deps): Promise<void> {
   // Never file without a vendor decision (the edit that names the vendor routes it through the vendor step).
   if (!item.vendorKey) return moveTo(item.id, 'needs_attention', 'missing_vendor', 'no vendor decision');
   const vendor = getVendor(item.vendorKey);
-  if (vendor?.status === 'unreviewed') return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
+  if (waitsForVendor(item, vendor?.status)) return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
   if (vendor?.status === 'ignored') return moveTo(item.id, 'ignored', undefined, 'vendor_ignored');
   if (item.storagePath) return moveTo(item.id, 'stored', undefined, 'storage_path_recorded');
   const pdf = getItemPdf(item.id);
@@ -516,7 +553,7 @@ async function account(item: Item, deps: Deps): Promise<void> {
   const category = deps.settings.categories.find((c) => c.name === fields.category);
   if (!vendor) return moveTo(item.id, 'needs_attention', 'accounting_error', `unknown vendor ${item.vendorKey}`);
   // Vendor reset to unreviewed after filing: ask again rather than finishing unsent (setVendorDecision resumes).
-  if (vendor.status === 'unreviewed') return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
+  if (waitsForVendor(item, vendor.status)) return moveTo(item.id, 'awaiting_vendor', 'new_vendor');
 
   if (getEmail(item.messageId)?.mode === 'backfill') return finishDone(item, 'backfill_no_accounting');
   if (vendor.status === 'ignored') return finishDone(item, 'vendor_ignored');

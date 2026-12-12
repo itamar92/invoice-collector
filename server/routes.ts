@@ -22,7 +22,7 @@ import { withdrawShared } from './core/sharedRecipes.js';
 import { markedEmailIds, resetData } from './core/reset.js';
 import { suggestFilter } from './core/labelSuggest.js';
 import { suggestOwnTaxIds } from './core/notInvoice.js';
-import { changeItemSpace, processItem, reapplyVendorRecipe, reparseItem, setVendorDecision, SpaceChangeError, vendorKeyFor } from './core/pipeline.js';
+import { changeItemSpace, processItem, reapplyVendorRecipe, reparseItem, setVendorDecision, SpaceChangeError, vendorKeyFor, waitsForVendor } from './core/pipeline.js';
 import { checkRecipe, compileRecipe, RecipeError } from './core/recipe.js';
 import {
   getActiveRecipe, getVendor, listVendors, publishOwnRecipes, recipeHistory, saveRecipe, setVendorCategory, setVendorStatus, upsertVendor,
@@ -406,7 +406,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
       }
       const changed = Object.keys(patch).filter((k) => k !== 'vatConfirmed');
       noteItem(item.id, `manual_fix_after_processing:${changed.join(',') || 'vatConfirmed'}`);
-      const check = validateFields(fields, getSettings(), today);
+      const check = validateFields(fields, getSettings(), today, item.space);
       res.json({ item: getItem(item.id)!, valid: check.ok, problems: check.ok ? [] : check.problems });
       return;
     }
@@ -422,11 +422,11 @@ export function apiRouter(ctx: ApiContext): express.Router {
         vendorAssigned = true;
       }
     }
-    const check = validateFields(fields, getSettings(), today);
+    const check = validateFields(fields, getSettings(), today, item.space);
     let after = getItem(item.id)!;
     const vendor = after.vendorKey ? getVendor(after.vendorKey) : null;
     // §4.5: a backfill item is filed only after approval, so a fixed one goes back to the approval list.
-    const fixedTo: ItemState = vendor?.status === 'unreviewed' ? 'awaiting_vendor'
+    const fixedTo: ItemState = waitsForVendor(after, vendor?.status) ? 'awaiting_vendor'
       : vendor?.status === 'ignored' ? 'ignored'
         : getEmail(item.messageId)?.mode === 'backfill' ? 'awaiting_backfill_approval' : 'ready';
     const reroute = after.state === 'needs_attention'
@@ -639,7 +639,7 @@ export function apiRouter(ctx: ApiContext): express.Router {
     const paired = item.state === 'ignored' && eventsOf(item.id).some((e) => e.note?.startsWith('receipt_of_invoice:'));
     if (!paired) throw new HttpError(409, 'item_not_set_aside_receipt');
     const vendor = item.vendorKey ? getVendor(item.vendorKey) : null;
-    const to: ItemState = !vendor || vendor.status === 'unreviewed' ? 'awaiting_vendor'
+    const to: ItemState = !vendor || waitsForVendor(item, vendor.status) ? 'awaiting_vendor'
       : vendor.status === 'ignored' ? 'ignored'
         : item.storagePath ? 'stored'
           : getEmail(item.messageId)?.mode === 'backfill' ? 'awaiting_backfill_approval' : 'ready';
@@ -711,10 +711,10 @@ export function apiRouter(ctx: ApiContext): express.Router {
     if (item.state !== 'dismissed' && item.state !== 'ignored') throw new HttpError(409, 'item_not_restorable');
     const vendor = item.vendorKey ? getVendor(item.vendorKey) : null;
     if (vendor?.status === 'ignored') throw new HttpError(409, 'item_vendor_ignored');
-    const check = item.fields ? validateFields(item.fields, getSettings(), clock().toISOString().slice(0, 10)) : null;
+    const check = item.fields ? validateFields(item.fields, getSettings(), clock().toISOString().slice(0, 10), item.space) : null;
     const pendingBackfill = getEmail(item.messageId)?.mode === 'backfill' && !getSettings().backfillDone;
     const to: ItemState = !item.fields ? 'queued'
-      : !vendor || vendor.status === 'unreviewed' ? 'awaiting_vendor'
+      : !vendor || waitsForVendor(item, vendor.status) ? 'awaiting_vendor'
         : item.storagePath ? (item.accountingRef ? 'done' : 'stored')
           : !check!.ok ? 'needs_attention'
             : pendingBackfill ? 'awaiting_backfill_approval' : 'ready';
