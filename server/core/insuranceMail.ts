@@ -49,7 +49,7 @@ export interface InsuranceMailResult {
 export async function searchInsuranceMail(
   gmail: GmailSource, deps: Deps, onProgress?: (r: InsuranceMailResult) => void,
 ): Promise<InsuranceMailResult> {
-  const after = deps.now();
+  const after = new Date(deps.now()); // a copy: the clock's own date is not changed
   after.setUTCFullYear(after.getUTCFullYear() - INSURANCE_MAIL_YEARS);
   const ids = await gmail.searchMessages(insuranceMailQuery(after));
   const fresh = ids.filter((id) => !getEmail(id)).slice(0, INSURANCE_MAIL_MAX);

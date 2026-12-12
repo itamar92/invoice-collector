@@ -1,5 +1,6 @@
 import type { ExtractedFields } from './types.js';
 import type { Settings } from '../settings.js';
+import type { Space } from './types.js';
 
 export type Problem =
   | 'missing_date'
@@ -36,10 +37,15 @@ function vatConsistent(f: ExtractedFields, vatRate: number): boolean {
   return vat === 0 || Math.abs((total * vatRate) / (100 + vatRate) - vat) <= tol;
 }
 
+/**
+ * `space`: a private document is never booked, so the tax-year limit (too_old) is not for it: a warranty
+ * receipt of a purchase from years ago is still worth keeping.
+ */
 export function validateFields(
   f: ExtractedFields,
   s: Settings,
   today: string,
+  space: Space | null = null,
 ): { ok: true } | { ok: false; problems: Problem[] } {
   const problems: Problem[] = [];
 
@@ -50,7 +56,7 @@ export function validateFields(
   else {
     if (f.issueDate > today) problems.push('future_date');
     const taxYear = Number(today.slice(0, 4));
-    if (f.issueDate < `${taxYear - 1}-01-01`) problems.push('too_old');
+    if (space !== 'private' && f.issueDate < `${taxYear - 1}-01-01`) problems.push('too_old');
   }
 
   if (f.total === null) problems.push('missing_total');

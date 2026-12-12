@@ -9,15 +9,17 @@ import { createApp } from '../server/app.js';
 import type { ApiContext } from '../server/routes.js';
 import { resetLoginLimiter } from '../server/auth.js';
 import { ImageError, jpegInfo, jpegToPdf } from '../server/core/imagePdf.js';
-import { createEmail, createItem, getEmail, getItem, getItemPdf, listItems, setItemKind, setItemSpace, transition } from '../server/core/items.js';
+import { createEmail, createItem, getEmail, getItem, getItemPdf, listItems, setItemFields, setItemKind, setItemSpace, setItemVendor, transition } from '../server/core/items.js';
 import { extractPdfText } from '../server/core/pdfText.js';
-import { recipeHistory, setVendorStatus } from '../server/core/recipeStore.js';
+import { getVendor, recipeHistory, setVendorStatus, upsertVendor } from '../server/core/recipeStore.js';
 import type { Deps, ExtractedFields } from '../server/core/types.js';
 import type { AiProvider, AiRequest } from '../server/ai/provider.js';
-import { getSettings } from '../server/settings.js';
+import { getSettings, updateSettings, withPrivateCategories } from '../server/settings.js';
+import { IL_PRIVATE_CATEGORIES } from '../server/defaults/il.js';
+import { releasePrivateWaiting } from '../server/core/pipeline.js';
 import type { GmailSource } from '../server/sources/gmail.js';
 import { markHandledIfComplete } from '../server/sources/gmail.js';
-import { UploadError, bodyToPdf, createUpload, toPdf } from '../server/sources/upload.js';
+import { UploadError, bodyToPdf, createUpload, runUpload, toPdf } from '../server/sources/upload.js';
 import { addThingFromItem, thingOfItem } from '../server/core/things.js';
 import { policyOfItem } from '../server/core/policies.js';
 import { INSURANCE_MAIL_MAX, insuranceLeftovers, insuranceMailQuery, moveInsuranceLeftovers, searchInsuranceMail } from '../server/core/insuranceMail.js';
@@ -331,4 +333,64 @@ test('insurance papers an earlier search left on the business side are found and
   assert.deepEqual(r, { moved: 3, filesMoved: 0, sentBefore: 0, failed: 0 });
   assert.deepEqual(insuranceLeftovers(), []);
   assert.deepEqual([policyMail, byFile, paper, otherManual, ongoing].map((id) => getItem(id)!.space), ['private', 'private', 'private', 'business', 'business']);
+});
+
+// ---------- handed in on the private side: filed in the private folder, whatever the supplier ----------
+
+/** Private side on with its own folder; an AI that reads the photo as `over`; every filing recorded. */
+function privateSide(over: Partial<ExtractedFields>) {
+  updateSettings({ privateSpace: true, privateRoot: '/Private', categories: withPrivateCategories(getSettings().categories, IL_PRIVATE_CATEGORIES) });
+  const puts: string[] = [];
+  const d: Deps = {
+    storage: { exists: async () => ({ exists: false, sameContent: false }), put: async (f, n) => { puts.push(`${f}/${n}`); return { path: `${f}/${n}`, existed: false }; } },
+    accounting: null, settings: getSettings(), now: () => NOW,
+    ai: { name: 'fake', supportsPdf: true, ping: async () => {}, completeJson: async () => ({ ...FIELDS, vendorName: 'חנות חשמל', vendorTaxId: '510000002', ...over }) },
+  };
+  return { d, puts };
+}
+
+for (const [label, over] of [
+  ['a new supplier in a private category', { category: 'פרטי - מוצרי חשמל ואלקטרוניקה' }],
+  ['a new supplier in a business category', {}],
+  ['a receipt from years ago (a warranty)', { category: 'פרטי - מוצרי חשמל ואלקטרוניקה', issueDate: '2022-03-01' }],
+] as [string, Partial<ExtractedFields>][]) {
+  test(`a photo handed in on the private side is filed in the private folder: ${label}`, async () => {
+    const { d, puts } = privateSide(over);
+    const { id } = createUpload('upload', 'r.jpg', JPEG, NOW, { space: 'private' });
+    const item = await runUpload(id, d);
+    assert.equal(item.state, 'done', String(item.reason));
+    assert.equal(puts.length, 1);
+    assert.ok(puts[0].startsWith('/Private/'), puts[0]);
+    // The supplier is left for the owner to decide, never approved as a business one because of a private paper.
+    assert.equal(getVendor(item.vendorKey!)!.status, 'unreviewed');
+  });
+}
+
+test('the same new supplier handed in on the business side still waits for the owner', async () => {
+  const { d, puts } = privateSide({ category: 'פרטי - מוצרי חשמל ואלקטרוניקה' });
+  const { id } = createUpload('upload', 'r.jpg', JPEG, NOW);
+  assert.equal((await runUpload(id, d)).state, 'awaiting_vendor');
+  assert.deepEqual(puts, []);
+});
+
+test('private papers an earlier version left waiting (supplier decision, too old) are filed on the next pass', async () => {
+  const { d, puts } = privateSide({ category: 'פרטי - בית וריהוט' });
+  const waiting = createUpload('upload', 'a.jpg', JPEG, NOW, { space: 'private' }).id;
+  const old = createUpload('upload', 'b.jpg', Buffer.concat([JPEG, Buffer.from([0])]), NOW, { space: 'private' }).id;
+  const business = createUpload('upload', 'c.jpg', Buffer.concat([JPEG, Buffer.from([1])]), NOW).id;
+  for (const [id, n] of [[waiting, '1'], [old, '2'], [business, '3']] as const) {
+    const key = `tax-51000000${n}`;
+    upsertVendor(key, `ספק ${n}`);
+    setItemVendor(id, key);
+    setItemFields(id, { ...FIELDS, vendorTaxId: `51000000${n}`, docNumber: n, category: 'פרטי - בית וריהוט', issueDate: id === old ? '2022-03-01' : FIELDS.issueDate }, 'ai');
+  }
+  transition(waiting, 'awaiting_vendor', 'new_vendor');
+  setVendorStatus('tax-510000002', 'personal');
+  transition(old, 'needs_attention', 'too_old');
+  transition(business, 'awaiting_vendor', 'new_vendor');
+
+  assert.deepEqual(await releasePrivateWaiting(d), [waiting, old]);
+  assert.deepEqual([waiting, old, business].map((id) => getItem(id)!.state), ['done', 'done', 'awaiting_vendor']);
+  assert.equal(puts.length, 2);
+  assert.ok(puts.every((p) => p.startsWith('/Private/')));
 });
