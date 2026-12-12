@@ -38,7 +38,7 @@ import {
   buildPackage, createPackage, deletePackage, EmptyPackageError, getPackage, isPeriod, listPackages, periodPresets, previewPackage,
 } from './core/accountant.js';
 import {
-  addThing, addThingFromItem, listThingTags, listThings, readThingsWithAi, removeThing, rereadThingsOfItem, rescanThings, syncThings, thingOfItem,
+  addThing, addThingFromItem, getThing, listThingTags, listThings, readThingsWithAi, removeThing, rereadThingsOfItem, rescanThings, splitThingsOfItemNow, syncThings, thingOfItem,
   thingsAiPending, updateThing,
 } from './core/things.js';
 import {
@@ -368,7 +368,13 @@ export function apiRouter(ctx: ApiContext): express.Router {
     }
     let deps: Deps | null = null;
     try { deps = ctx.getDeps().deps; } catch { /* not connected yet: stays queued for the worker */ }
-    res.status(201).json({ id: created.id, duplicate: false, item: lean(await runUpload(created.id, deps)) });
+    const item = await runUpload(created.id, deps);
+    // A purchase filed on the private side: split it into the things it bought now, so its cards are there when the
+    // owner looks (the worker would otherwise do it on its next pass). A failure leaves it to the worker.
+    const settings = getSettings();
+    const ai = settings.privateSpace ? (ctx.getAi ? ctx.getAi() : getAiProvider(settings)) : null;
+    if (ai) await splitThingsOfItemNow(created.id, ai, settings, clock()).catch(() => 'pending');
+    res.status(201).json({ id: created.id, duplicate: false, item: lean(item) });
   }));
 
   const EDITABLE: ItemState[] = ['needs_attention', 'awaiting_vendor', 'awaiting_backfill_approval', 'ready'];
@@ -963,12 +969,17 @@ export function apiRouter(ctx: ApiContext): express.Router {
     res.json({ things: listThings(), tags: listThingTags() });
   }));
   // From a document ({ itemId }), or typed in with no document ({ name, ... }).
-  r.post('/things', wrap((req, res) => {
+  r.post('/things', wrap(async (req, res) => {
     if (req.body && typeof req.body === 'object' && 'itemId' in req.body) {
       const { itemId } = parse(z.object({ itemId: z.string().min(1).max(200) }).strict(), req.body);
-      const thing = addThingFromItem(itemId, getSettings(), clock());
+      const settings = getSettings();
+      const thing = addThingFromItem(itemId, settings, clock());
       if (!thing) throw notFound('item');
-      res.json(thing);
+      // Split into the things the document bought right away, rather than on the worker's next pass.
+      const ai = ctx.getAi ? ctx.getAi() : getAiProvider(settings);
+      if (ai) await splitThingsOfItemNow(itemId, ai, settings, clock()).catch(() => 'pending');
+      const first = thingOfItem(itemId);
+      res.json((first && getThing(first.id)) ?? thing);
       return;
     }
     const body = parse(ThingFields.partial().required({ name: true }), req.body);

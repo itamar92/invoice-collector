@@ -69,7 +69,18 @@ export function ThingCard({ thing, tags, onChange, onTag }: {
       )}
       {meta.length > 0 && <p className="text-sm text-muted">{meta.join(' · ')}</p>}
       {thing.notes && <p className="whitespace-pre-line rounded-xl bg-ground px-3 py-2 text-sm">{thing.notes}</p>}
-      {thing.aiPending && settings?.settings.ai.mode !== 'none' && <p className="text-xs text-muted">{t('things.aiPending')}</p>}
+      {thing.aiPending && (settings?.settings.ai.mode === 'none'
+        ? <p className="text-xs text-muted">{t('things.aiNone')}</p>
+        : <p className="text-xs text-muted">{t('things.aiPending')}</p>)}
+      {thing.aiFailed && thing.itemId && (
+        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
+          {t('things.aiFailed')}
+          <Button variant="ghost" className="min-h-8 px-2 text-xs" loading={act.is('reread')} disabled={act.busy}
+            onClick={() => act.run(async () => { await api.reread(thing.itemId!); await onChange(); }, 'reread')}>
+            {t('things.aiRetry')}
+          </Button>
+        </p>
+      )}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
         <WarrantyChip thing={thing} />
         {!thing.warrantyUntil && <button type="button" onClick={() => setEditing(true)} className="inline-flex min-h-8 items-center gap-1 rounded-full border border-dashed border-line-strong px-2.5 text-xs font-medium text-muted hover:border-accent hover:text-accent"><Icon name="shield" className="size-4" />{t('things.warranty.add')}</button>}
