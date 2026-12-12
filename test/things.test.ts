@@ -9,7 +9,7 @@ import type { ApiContext } from '../server/routes.js';
 import { resetLoginLimiter } from '../server/auth.js';
 import { createEmail, createItem } from '../server/core/items.js';
 import {
-  addThing, addThingFromItem, cleanTags, DEFAULT_THING_TAGS, listThingTags, listThings, readThingsWithAi, removeThing, rescanThings, syncThings, thingOfItem, updateThing,
+  addThing, addThingFromItem, cleanTags, DEFAULT_THING_TAGS, listThingTags, listThings, readThingsWithAi, removeThing, rescanThings, splitThingsOfItemNow, syncThings, thingOfItem, updateThing,
 } from '../server/core/things.js';
 import { THINGS_SYSTEM } from '../server/ai/prompts.js';
 import type { AiProvider, AiRequest } from '../server/ai/provider.js';
@@ -110,8 +110,8 @@ test('any document can be added by hand, and a thing needs no document at all', 
 // ---------- HTTP ----------
 const servers: Server[] = [];
 after(() => { for (const s of servers) s.close(); });
-async function boot() {
-  const ctx: ApiContext = { now: () => NOW, getDeps: () => { throw new Error('not connected'); return { deps: null as never, gmail: {} as GmailSource }; } };
+async function boot(ai: AiProvider | null = null) {
+  const ctx: ApiContext = { now: () => NOW, getAi: () => ai, getDeps: () => { throw new Error('not connected'); return { deps: null as never, gmail: {} as GmailSource }; } };
   const s = await new Promise<Server>((r) => { const x = createApp(ctx).listen(0, '127.0.0.1', () => r(x)); });
   servers.push(s);
   const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
@@ -251,4 +251,38 @@ test('tags: cleaned, the owner\'s own join the list, and the routes take them', 
   const put = await (await call('PUT', `/api/things/${bike.id}`, { tags: [] })).json() as { tags: string[] };
   assert.deepEqual(put.tags, []);
   assert.equal((await call('PUT', `/api/things/${bike.id}`, { tags: ['x'.repeat(41)] })).status, 400);
+});
+
+test('a document just filed or added by hand is split right away, not on the worker\'s next pass', async () => {
+  const ksp = doc(APPLIANCES, { vendorName: 'KSP', description: 'מקלדת, עכבר, שואב אבק' });
+  withText(ksp);
+  const ai = thingsAi(KSP);
+  assert.equal(await splitThingsOfItemNow(ksp, ai, SET, NOW), 'read', 'filed in a things category: picked up and split');
+  assert.deepEqual(listThings().map((x) => x.name).sort(), ['מקלדת אלחוטית Logitech', 'עכבר Logitech', 'שואב אבק רובוטי'].sort());
+  assert.equal(await splitThingsOfItemNow(ksp, ai, SET, NOW), 'none', 'split once');
+  assert.equal(await splitThingsOfItemNow(doc('תוכנה'), ai, SET, NOW), 'none', 'not a purchase: no AI call');
+  assert.equal(ai.requests, 1);
+
+  // Added by hand from its page: the route splits it before it answers.
+  updateSettings({ privateSpace: true, categories: SET.categories });
+  const other = doc('תוכנה', { vendorName: 'KSP', description: 'מקלדת, עכבר, שואב אבק' });
+  withText(other);
+  const call = await boot(ai);
+  const added = await (await call('POST', '/api/things', { itemId: other })).json() as { name: string; itemId: string };
+  assert.deepEqual([added.itemId, added.name], [other, 'מקלדת אלחוטית Logitech']);
+  assert.equal(listThings().filter((x) => x.itemId === other).length, 3);
+});
+
+test('a split the AI could not do shows on the card, and reading it again clears it', async () => {
+  const fridge = doc(APPLIANCES, { description: 'מקרר, תנור' });
+  withText(fridge);
+  const ai = thingsAi(KSP);
+  ai.fail = new Error('nonsense');
+  assert.equal(await splitThingsOfItemNow(fridge, ai, SET, NOW), 'failed');
+  assert.deepEqual(listThings().map((x) => [x.name, x.aiPending, x.aiFailed]), [['מקרר, תנור', false, true]]);
+  ai.fail = null;
+  updateSettings({ privateSpace: true, categories: SET.categories });
+  const call = await boot(ai);
+  assert.equal((await call('POST', `/api/items/${fridge}/reread`)).status, 200);
+  assert.deepEqual(listThings().map((x) => x.aiFailed), [false, false, false]);
 });

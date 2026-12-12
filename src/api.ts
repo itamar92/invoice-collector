@@ -57,6 +57,8 @@ export interface Thing {
   space: Space | null; hasPdf: boolean; category: string | null;
   /** Made from a document the AI has not split into its items yet. */
   aiPending: boolean;
+  /** The AI could not split its document: it stays one card until read again. */
+  aiFailed: boolean;
 }
 /** POST /items/:id/reread: what the AI read again ('pending': later, when the AI is reachable). */
 export interface Reread {

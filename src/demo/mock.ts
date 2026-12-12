@@ -364,7 +364,7 @@ function route(method: string, url: string, body: Json): unknown {
     return Object.assign(db.things.things[i]!, body, { updatedAt: nowIso() });
   }
   if (p === '/things' && !body.itemId) {
-    const t: Thing = { id: nextId++, itemId: null, maker: null, model: null, store: null, purchasedAt: null, price: null, currency: 'ILS', warrantyUntil: null, notes: null, tags: [], source: 'manual', createdAt: nowIso(), updatedAt: nowIso(), space: 'private', hasPdf: false, category: null, aiPending: false, name: '', ...body };
+    const t: Thing = { id: nextId++, itemId: null, maker: null, model: null, store: null, purchasedAt: null, price: null, currency: 'ILS', warrantyUntil: null, notes: null, tags: [], source: 'manual', createdAt: nowIso(), updatedAt: nowIso(), space: 'private', hasPdf: false, category: null, aiPending: false, aiFailed: false, name: '', ...body };
     db.things.things.unshift(t);
     return t;
   }

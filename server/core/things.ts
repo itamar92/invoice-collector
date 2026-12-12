@@ -21,6 +21,8 @@ export interface Thing {
   space: Space | null; hasPdf: boolean; category: string | null;
   /** Made from a document the AI has not split into its items yet (it will, on the worker's next pass). */
   aiPending: boolean;
+  /** The AI could not split its document (nothing readable, or nonsense back): it keeps the document's one card. */
+  aiFailed: boolean;
 }
 export interface ThingPatch {
   name?: string; maker?: string | null; model?: string | null; store?: string | null; purchasedAt?: string | null; price?: number | null;
@@ -65,6 +67,7 @@ function rowToThing(r: Record<string, unknown>): Thing {
     source: r.source as Thing['source'], createdAt: r.created_at as string, updatedAt: r.updated_at as string,
     space: r.space as Space | null, hasPdf: r.has_pdf === 1, category: r.category as string | null,
     aiPending: r.item_id != null && r.ai_read == null && r.edited_at == null && r.hidden === 0,
+    aiFailed: r.item_id != null && r.ai_read === 'failed' && r.edited_at == null && r.hidden === 0,
   };
 }
 
@@ -286,6 +289,22 @@ export async function rereadThingsOfItem(
   const n = getDb().prepare('UPDATE things SET ai_read = NULL WHERE item_id = ? AND hidden = 0 AND edited_at IS NULL').run(itemId).changes;
   if (n === 0) return 'none';
   if (!ai) return 'pending';
+  const r = await readItemThings(ai, settings, now, itemId);
+  return r === 'done' ? 'read' : r === 'failed' ? 'failed' : 'pending';
+}
+
+/**
+ * Splits one document's things right away, when it has any the AI has not read yet (a document just uploaded or just
+ * added by hand), instead of waiting for the worker's next pass. Also picks up the document itself when it was just
+ * filed in a "things" category. 'none': nothing of it waits for the AI.
+ */
+export async function splitThingsOfItemNow(
+  itemId: string, ai: AiProvider, settings: Settings, now: Date,
+): Promise<'none' | 'read' | 'pending' | 'failed'> {
+  syncThings(settings, now);
+  const due = getDb().prepare(
+    'SELECT 1 FROM things WHERE item_id = ? AND ai_read IS NULL AND edited_at IS NULL AND hidden = 0 LIMIT 1').get(itemId);
+  if (!due) return 'none';
   const r = await readItemThings(ai, settings, now, itemId);
   return r === 'done' ? 'read' : r === 'failed' ? 'failed' : 'pending';
 }
